@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">Nuova Vita: Metropoli</string>
+    <string name="cd_hero_metropoli">Panorama notturno piovoso della Metropoli con auto sportiva e autostrada</string>
+    <string name="cd_pause_menu">Apri menu pausa e salvataggio</string>
+    <string name="auth_date_badge">01/01/2023 • 13:24 • METROPOLI • VALVERDE • PIETRALTA</string>
+    <string name="title_subtitle">Esplora un open-world 3D PBR/Bloom con 3 città, ospedali, scuola, carriere giocabili e ascensori panoramici. Gioca subito senza account.</string>
+    <string name="feature_open_world">3 Città &amp; Colline 3D</string>
+    <string name="feature_careers">Medicina &amp; 10+ Lavori</string>
+    <string name="feature_life_sim">Calendario &amp; Contratti €</string>
+    <string name="local_save_title">Accesso Immediato • Salvataggio Locale</string>
+    <string name="local_save_desc">Nessun login richiesto: carriera, conto in €, reputazione e calendario si salvano automaticamente sul dispositivo.</string>
+    <string name="save_summary_money">Contanti €%1$d • Banca €%2$d</string>
+    <string name="save_summary_meta">%1$s • %2$s • REP %3$d</string>
+    <string name="action_play_now">Gioca Subito</string>
+    <string name="action_continue_game">Continua Partita</string>
+    <string name="auth_controls_note">Orizzontale • D-Pad &amp; Pedali Touch (senza joystick) • Supporto Tastiera WASD &amp; Mouse</string>
+    <string name="local_saving">Salvataggio...</string>
+    <string name="local_saved">Salvato</string>
+    <string name="local_error">Errore Save</string>
+    <string name="local_ready">Locale</string>
+    <string name="pause_local_mode">Salvataggio Locale su Dispositivo (Nessun Login)</string>
+    <string name="pause_controls_summary">Touch: D-Pad / Pedali a sinistra, trascina a destra per la camera, tasti azione [E], Spara, Smartphone. Tastiera: WASD, Shift, Spazio, E, R, 1-2-3, TAB/P.</string>
+    <string name="action_resume">Riprendi</string>
+    <string name="action_save_local">Salva Ora</string>
+    <string name="action_new_game">Nuova Partita</string>
+    <string name="action_main_menu">Menu Principale</string>
+</resources>

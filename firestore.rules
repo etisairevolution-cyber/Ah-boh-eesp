@@ -1,0 +1,148 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
+             data.userId is string && data.userId == userId && data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAmmoMap(ammo) {
+      return ammo is map &&
+             ammo.keys().hasAll(['pistol', 'shotgun', 'smg']) &&
+             ammo.keys().hasOnly(['pistol', 'shotgun', 'smg']) &&
+             ammo.pistol is int && ammo.pistol >= 0 && ammo.pistol <= 9999 &&
+             ammo.shotgun is int && ammo.shotgun >= 0 && ammo.shotgun <= 9999 &&
+             ammo.smg is int && ammo.smg >= 0 && ammo.smg <= 9999;
+    }
+
+    function isValidGameSave(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'calendarMinutes', 'cashEur', 'bankBalanceEur', 'reputation',
+               'health', 'armor', 'wantedLevel', 'weatherState', 'zoneName',
+               'posX', 'posY', 'posZ', 'interiorId', 'elevatorFloor',
+               'jobId', 'jobSpecialty', 'jobDaysLeft', 'jobWarnings', 'onLeaveDays',
+               'patientsTreated', 'teacherCertified', 'medicalCertified', 'studentCredits',
+               'devGamesReleased', 'devSalaryBonus', 'ownedWeapons', 'ammo', 'transactions',
+               'outfitColor', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'calendarMinutes', 'cashEur', 'bankBalanceEur', 'reputation',
+               'health', 'armor', 'wantedLevel', 'weatherState', 'zoneName',
+               'posX', 'posY', 'posZ', 'interiorId', 'elevatorFloor',
+               'jobId', 'jobSpecialty', 'jobDaysLeft', 'jobWarnings', 'onLeaveDays',
+               'patientsTreated', 'teacherCertified', 'medicalCertified', 'studentCredits',
+               'devGamesReleased', 'devSalaryBonus', 'ownedWeapons', 'ammo', 'transactions',
+               'outfitColor', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId && data.userId == request.auth.uid &&
+             data.calendarMinutes is int && data.calendarMinutes >= 0 && data.calendarMinutes <= 500000000 &&
+             data.cashEur is number && data.cashEur >= 0 && data.cashEur <= 1000000000 &&
+             data.bankBalanceEur is number && data.bankBalanceEur >= 0 && data.bankBalanceEur <= 1000000000 &&
+             data.reputation is int && data.reputation >= -1000 && data.reputation <= 10000 &&
+             data.health is int && data.health >= 0 && data.health <= 100 &&
+             data.armor is int && data.armor >= 0 && data.armor <= 100 &&
+             data.wantedLevel is int && data.wantedLevel >= 0 && data.wantedLevel <= 5 &&
+             data.weatherState is string && data.weatherState in ['SERENO', 'NUVOLOSO', 'PIOGGIA', 'TEMPORALE', 'NEBBIA'] &&
+             data.zoneName is string && data.zoneName.size() >= 1 && data.zoneName.size() <= 60 &&
+             data.posX is number && data.posX >= -5000 && data.posX <= 5000 &&
+             data.posY is number && data.posY >= -100 && data.posY <= 500 &&
+             data.posZ is number && data.posZ >= -5000 && data.posZ <= 5000 &&
+             data.interiorId is string && data.interiorId.size() <= 64 &&
+             data.elevatorFloor is int && data.elevatorFloor >= 0 && data.elevatorFloor <= 30 &&
+             data.jobId is string && data.jobId.size() <= 64 &&
+             data.jobSpecialty is string && data.jobSpecialty.size() <= 64 &&
+             data.jobDaysLeft is int && data.jobDaysLeft >= 0 && data.jobDaysLeft <= 365 &&
+             data.jobWarnings is int && data.jobWarnings >= 0 && data.jobWarnings <= 10 &&
+             data.onLeaveDays is int && data.onLeaveDays >= 0 && data.onLeaveDays <= 60 &&
+             data.patientsTreated is int && data.patientsTreated >= 0 && data.patientsTreated <= 100000 &&
+             data.teacherCertified is bool &&
+             data.medicalCertified is bool &&
+             data.studentCredits is int && data.studentCredits >= 0 && data.studentCredits <= 1000 &&
+             data.devGamesReleased is int && data.devGamesReleased >= 0 && data.devGamesReleased <= 1000 &&
+             data.devSalaryBonus is number && data.devSalaryBonus >= -5000 && data.devSalaryBonus <= 50000 &&
+             data.ownedWeapons is list && data.ownedWeapons.size() <= 10 &&
+             (data.ownedWeapons.size() == 0 || data.ownedWeapons[0] is string) &&
+             isValidAmmoMap(data.ammo) &&
+             data.transactions is list && data.transactions.size() <= 30 &&
+             (data.transactions.size() == 0 || data.transactions[0] is string) &&
+             data.outfitColor is string && data.outfitColor.size() <= 20 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /saves/{saveId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(saveId);
+        allow list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(saveId) &&
+                         isValidGameSave(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(saveId) &&
+                         isValidGameSave(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'calendarMinutes', 'cashEur', 'bankBalanceEur', 'reputation',
+                           'health', 'armor', 'wantedLevel', 'weatherState', 'zoneName',
+                           'posX', 'posY', 'posZ', 'interiorId', 'elevatorFloor',
+                           'jobId', 'jobSpecialty', 'jobDaysLeft', 'jobWarnings', 'onLeaveDays',
+                           'patientsTreated', 'teacherCertified', 'medicalCertified', 'studentCredits',
+                           'devGamesReleased', 'devSalaryBonus', 'ownedWeapons', 'ammo', 'transactions',
+                           'outfitColor', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(saveId);
+      }
+    }
+  }
+}

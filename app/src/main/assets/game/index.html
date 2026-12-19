@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Nuova Vita: Metropoli</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: rgba(16, 24, 39, 0.86);
+      --surface-solid: #131b2b;
+      --surface-hi: rgba(28, 39, 61, 0.92);
+      --primary: #f59e0b;
+      --accent: #38bdf8;
+      --success: #22c55e;
+      --warning: #eab308;
+      --danger: #ef4444;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --border: rgba(148, 163, 184, 0.25);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: var(--bg); color: var(--text);
+      font-family: 'Segoe UI', Roboto, system-ui, sans-serif;
+      touch-action: none;
+    }
+    #game-canvas {
+      position: fixed; inset: 0; z-index: 1;
+      display: block; width: 100%; height: 100%;
+    }
+
+    /* Loading overlay */
+    #boot-screen {
+      position: fixed; inset: 0; z-index: 999;
+      background: radial-gradient(circle at 30% 30%, #172540 0%, #0b0f17 70%);
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+      transition: opacity 0.4s ease;
+    }
+    #boot-screen.hidden { opacity: 0; pointer-events: none; visibility: hidden; }
+    .boot-title { font-size: 28px; font-weight: 800; letter-spacing: 0.5px; color: var(--primary); }
+    .boot-sub { font-size: 13px; color: var(--muted); }
+    .boot-bar { width: 240px; height: 6px; border-radius: 99px; background: rgba(255,255,255,0.12); overflow: hidden; }
+    .boot-fill { height: 100%; width: 35%; background: linear-gradient(90deg, var(--primary), var(--accent)); animation: bootPulse 1.2s ease-in-out infinite alternate; }
+    @keyframes bootPulse { from { width: 25%; } to { width: 92%; } }
+
+    /* HUD Layer */
+    #hud {
+      position: fixed; inset: 0; pointer-events: none; z-index: 20;
+    }
+    .hud-top-left {
+      position: absolute; top: 10px; left: 10px; display: flex; gap: 10px; align-items: flex-start;
+    }
+    .minimap-wrap {
+      width: 118px; height: 118px; border-radius: 16px; overflow: hidden;
+      border: 2px solid rgba(56, 189, 248, 0.55); background: rgba(8, 12, 20, 0.9);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); position: relative;
+    }
+    #minimap-canvas { width: 100%; height: 100%; display: block; }
+    #zone-badge {
+      position: absolute; bottom: 0; left: 0; right: 0; text-align: center;
+      font-size: 10px; font-weight: 700; padding: 2px 4px;
+      background: rgba(11, 15, 23, 0.85); color: var(--accent);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .status-stack {
+      display: flex; flex-direction: column; gap: 5px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; padding: 8px 11px; backdrop-filter: blur(8px);
+      min-width: 215px;
+    }
+    .clock-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 700;
+    }
+    .weather-pill {
+      padding: 2px 7px; border-radius: 99px; font-size: 10px; font-weight: 700;
+      background: rgba(56, 189, 248, 0.16); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .bars-row { display: flex; gap: 6px; }
+    .bar-box { flex: 1; height: 7px; background: rgba(255,255,255,0.12); border-radius: 99px; overflow: hidden; }
+    .bar-fill { height: 100%; transition: width 0.15s ease; }
+    #hp-fill { background: linear-gradient(90deg, #ef4444, #22c55e); }
+    #armor-fill { background: linear-gradient(90deg, #0284c7, #38bdf8); }
+    .stats-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 12px; font-weight: 700;
+    }
+    .money-txt { color: var(--success); font-family: ui-monospace, monospace; }
+    .rep-txt { color: var(--primary); font-family: ui-monospace, monospace; }
+    .wanted-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
+    #wanted-stars { letter-spacing: 2px; color: #facc15; text-shadow: 0 0 8px rgba(250, 204, 21, 0.7); }
+    #weapon-label { font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; }
+
+    /* Center-top job / GPS / notification banners */
+    .hud-top-center {
+      position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+      display: flex; flex-direction: column; align-items: center; gap: 6px;
+      max-width: 46vw;
+    }
+    #gps-banner, #mission-banner {
+      display: none; padding: 5px 12px; border-radius: 99px; font-size: 11px; font-weight: 700;
+      background: var(--surface); border: 1px solid rgba(56, 189, 248, 0.45);
+      color: var(--accent); backdrop-filter: blur(8px); white-space: nowrap;
+    }
+    #mission-banner { border-color: rgba(245, 158, 11, 0.6); color: var(--primary); }
+    #toast-box {
+      padding: 7px 14px; border-radius: 12px; font-size: 12px; font-weight: 600;
+      background: rgba(15, 23, 42, 0.94); border: 1px solid var(--primary);
+      color: var(--text); opacity: 0; transform: translateY(-8px);
+      transition: opacity 0.25s ease, transform 0.25s ease; text-align: center;
+    }
+    #toast-box.show { opacity: 1; transform: translateY(0); }
+
+    /* Speedometer */
+    #speedo {
+      display: none; position: absolute; bottom: 130px; left: 50%; transform: translateX(-50%);
+      padding: 4px 12px; border-radius: 99px; background: var(--surface);
+      border: 1px solid rgba(245, 158, 11, 0.5); font-family: ui-monospace, monospace;
+      font-size: 13px; font-weight: 800; color: var(--primary);
+    }
+
+    /* Crosshair */
+    #crosshair {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: 18px; height: 18px; pointer-events: none; opacity: 0.72;
+    }
+    #crosshair::before, #crosshair::after {
+      content: ''; position: absolute; background: rgba(248, 250, 252, 0.9);
+      box-shadow: 0 0 4px rgba(0, 0, 0, 0.8);
+    }
+    #crosshair::before { left: 8px; top: 2px; width: 2px; height: 14px; }
+    #crosshair::after { top: 8px; left: 2px; height: 2px; width: 14px; }
+
+    /* Contextual [E] Prompt */
+    #interact-prompt {
+      display: none; position: absolute; bottom: 86px; left: 50%; transform: translateX(-50%);
+      pointer-events: auto; cursor: pointer;
+      padding: 8px 16px; border-radius: 14px;
+      background: rgba(15, 23, 42, 0.92); border: 1.5px solid var(--primary);
+      color: var(--text); font-size: 13px; font-weight: 700;
+      box-shadow: 0 6px 20px rgba(245, 158, 11, 0.28);
+      display: none; align-items: center; gap: 8px;
+    }
+    .key-cap {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 24px; height: 24px; padding: 0 6px; border-radius: 6px;
+      background: var(--primary); color: #1b1200; font-weight: 900; font-size: 12px;
+    }
+
+    /* Right-half invisible touch-drag camera look zone */
+    #camera-look-zone {
+      position: fixed; top: 58px; right: 0; width: 52vw; bottom: 165px;
+      z-index: 15; pointer-events: auto; touch-action: none;
+    }
+
+    /* Non-joystick tactile touch controls (D-Pad on foot / Pedals & Arrows in car) */
+    #touch-controls {
+      position: fixed; inset: 0; pointer-events: none; z-index: 25;
+    }
+    .touch-btn {
+      pointer-events: auto; touch-action: none;
+      display: flex; align-items: center; justify-content: center; flex-direction: column;
+      border-radius: 14px; border: 1.5px solid rgba(148, 163, 184, 0.4);
+      background: rgba(15, 23, 42, 0.72); color: var(--text);
+      font-weight: 800; font-size: 13px; backdrop-filter: blur(6px);
+      min-width: 50px; min-height: 50px;
+      transition: transform 0.08s ease, background 0.1s ease, border-color 0.1s ease;
+    }
+    .touch-btn.active, .touch-btn:active {
+      transform: scale(0.93); background: rgba(245, 158, 11, 0.38); border-color: var(--primary);
+    }
+    .touch-btn.primary { border-color: rgba(245, 158, 11, 0.75); color: var(--primary); }
+    .touch-btn.accent { border-color: rgba(56, 189, 248, 0.75); color: var(--accent); }
+    .touch-btn.danger { border-color: rgba(239, 68, 68, 0.75); color: #fca5a5; }
+    .touch-btn.success { border-color: rgba(34, 197, 94, 0.75); color: #86efac; }
+
+    /* On-Foot Discrete D-Pad (NO joystick) */
+    #dpad-foot {
+      position: absolute; bottom: 16px; left: 16px;
+      display: grid; grid-template-columns: 52px 52px 52px; grid-template-rows: 52px 52px 52px; gap: 5px;
+    }
+    #dpad-foot .up { grid-column: 2; grid-row: 1; }
+    #dpad-foot .left { grid-column: 1; grid-row: 2; }
+    #dpad-foot .sprint { grid-column: 2; grid-row: 2; font-size: 10px; }
+    #dpad-foot .right { grid-column: 3; grid-row: 2; }
+    #dpad-foot .down { grid-column: 2; grid-row: 3; }
+
+    /* In-Car Steering Arrows (NO joystick) */
+    #steer-car {
+      display: none; position: absolute; bottom: 24px; left: 18px;
+      gap: 10px; align-items: center;
+    }
+    #steer-car .touch-btn { width: 68px; height: 64px; font-size: 22px; }
+
+    /* Right Action Cluster */
+    .right-cluster {
+      position: absolute; bottom: 14px; right: 14px;
+      display: flex; flex-direction: column; align-items: flex-end; gap: 7px;
+    }
+    .action-row { display: flex; gap: 7px; align-items: center; }
+    .mini-btn { min-width: 48px; min-height: 48px; font-size: 11px; padding: 0 8px; }
+    .wide-btn { min-width: 66px; min-height: 52px; font-size: 12px; padding: 0 10px; }
+    #car-pedals { display: none; gap: 8px; align-items: flex-end; }
+    #car-pedals .pedal { width: 66px; height: 68px; font-size: 11px; }
+
+    /* Smartphone Overlay */
+    #phone-overlay {
+      display: none; position: fixed; inset: 0; z-index: 60;
+      background: rgba(5, 8, 15, 0.65); backdrop-filter: blur(4px);
+      align-items: center; justify-content: center; padding: 14px;
+    }
+    #phone-overlay.open { display: flex; }
+    .phone-frame {
+      width: min(680px, 94vw); height: min(410px, 90vh);
+      background: #0f172a; border: 2px solid rgba(56, 189, 248, 0.55);
+      border-radius: 22px; display: flex; flex-direction: column; overflow: hidden;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7);
+    }
+    .phone-header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 16px; background: #131b2b; border-bottom: 1px solid var(--border);
+    }
+    .phone-tabs {
+      display: flex; gap: 6px; padding: 8px 12px; background: #111827;
+      border-bottom: 1px solid var(--border); overflow-x: auto;
+    }
+    .phone-tab {
+      border: 1px solid var(--border); background: transparent; color: var(--muted);
+      border-radius: 10px; padding: 7px 12px; font-size: 12px; font-weight: 700;
+      cursor: pointer; white-space: nowrap; min-height: 36px;
+    }
+    .phone-tab.active { background: var(--primary); color: #1b1200; border-color: var(--primary); }
+    .phone-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+
+    /* Generic Modal for Interiors, Jobs, Medical, School, Elevators */
+    #modal-overlay {
+      display: none; position: fixed; inset: 0; z-index: 70;
+      background: rgba(5, 8, 15, 0.74); backdrop-filter: blur(5px);
+      align-items: center; justify-content: center; padding: 14px;
+    }
+    #modal-overlay.open { display: flex; }
+    .modal-card {
+      width: min(740px, 95vw); max-height: 90vh;
+      background: var(--surface-solid); border: 1.5px solid rgba(245, 158, 11, 0.55);
+      border-radius: 20px; display: flex; flex-direction: column; overflow: hidden;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+    }
+    .modal-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 16px; background: #172136; border-bottom: 1px solid var(--border);
+    }
+    .modal-title { font-size: 17px; font-weight: 800; color: var(--primary); }
+    .modal-body {
+      padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+      font-size: 13px; line-height: 1.45;
+    }
+    .close-btn {
+      background: rgba(239, 68, 68, 0.16); color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.5); border-radius: 10px;
+      padding: 6px 12px; font-weight: 800; cursor: pointer; min-height: 38px;
+    }
+    .ui-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+    .ui-card {
+      background: rgba(28, 39, 61, 0.72); border: 1px solid var(--border);
+      border-radius: 14px; padding: 11px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .ui-card h4 { margin: 0; font-size: 14px; color: var(--text); }
+    .ui-card p { margin: 0; font-size: 12px; color: var(--muted); }
+    .ui-btn {
+      background: var(--primary); color: #1b1200; border: none; border-radius: 10px;
+      padding: 9px 12px; font-size: 12px; font-weight: 800; cursor: pointer; min-height: 40px;
+    }
+    .ui-btn.secondary { background: rgba(56, 189, 248, 0.18); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.5); }
+    .ui-btn.danger { background: rgba(239, 68, 68, 0.22); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.55); }
+    .ui-btn.success { background: rgba(34, 197, 94, 0.22); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.55); }
+    .ui-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .pill {
+      display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 700;
+      background: rgba(245, 158, 11, 0.16); color: var(--primary);
+    }
+    .pill.green { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+    .pill.red { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+    .pill.cyan { background: rgba(56, 189, 248, 0.18); color: var(--accent); }
+    .ui-input, .ui-select {
+      width: 100%; background: #0b1220; color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; padding: 9px 10px; font-size: 13px;
+    }
+    .ecg-canvas {
+      width: 100%; height: 84px; background: #06130b; border: 1px solid #22c55e; border-radius: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div id="boot-screen">
+    <div class="boot-title">NUOVA VITA: METROPOLI</div>
+    <div class="boot-sub">Inizializzazione motore Three.js PBR/Bloom, 3 città e salvataggio locale...</div>
+    <div class="boot-bar"><div class="boot-fill"></div></div>
+  </div>
+
+  <canvas id="game-canvas"></canvas>
+  <div id="camera-look-zone"></div>
+
+  <div id="hud">
+    <div class="hud-top-left">
+      <div class="minimap-wrap">
+        <canvas id="minimap-canvas" width="140" height="140"></canvas>
+        <div id="zone-badge">Metropoli Centro</div>
+      </div>
+      <div class="status-stack">
+        <div class="clock-row">
+          <span id="clock-text">Dom 01/01/2023 • 13:24</span>
+          <span id="weather-badge" class="weather-pill">☀ SERENO</span>
+        </div>
+        <div class="bars-row">
+          <div class="bar-box" title="Salute"><div id="hp-fill" class="bar-fill" style="width:100%"></div></div>
+          <div class="bar-box" title="Armatura"><div id="armor-fill" class="bar-fill" style="width:50%"></div></div>
+        </div>
+        <div class="stats-row">
+          <span id="cash-text" class="money-txt">€850</span>
+          <span id="bank-text" class="mono" style="font-size:11px;color:#38bdf8">Banca €2.500</span>
+          <span id="rep-text" class="rep-txt">REP 10</span>
+        </div>
+        <div class="wanted-row">
+          <span id="wanted-stars">☆☆☆☆☆</span>
+          <span id="weapon-label">Pistola 48</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="hud-top-center">
+      <div id="gps-banner"></div>
+      <div id="mission-banner"></div>
+      <div id="toast-box"></div>
+    </div>
+
+    <div id="crosshair"></div>
+    <div id="speedo">0 km/h</div>
+
+    <button id="interact-prompt" type="button">
+      <span class="key-cap">E</span>
+      <span id="interact-label">Interagisci</span>
+    </button>
+  </div>
+
+  <!-- Non-Joystick Tactile Touch Controls -->
+  <div id="touch-controls">
+    <!-- On-Foot Discrete 4-Way D-Pad -->
+    <div id="dpad-foot">
+      <button class="touch-btn up" data-key="KeyW">▲</button>
+      <button class="touch-btn left" data-key="KeyA">◄</button>
+      <button class="touch-btn sprint accent" id="btn-sprint-toggle">CORRI</button>
+      <button class="touch-btn right" data-key="KeyD">►</button>
+      <button class="touch-btn down" data-key="KeyS">▼</button>
+    </div>
+
+    <!-- In-Car Steering Arrows -->
+    <div id="steer-car">
+      <button class="touch-btn accent" data-key="KeyA">◄</button>
+      <button class="touch-btn accent" data-key="KeyD">►</button>
+    </div>
+
+    <!-- Right Action Cluster -->
+    <div class="right-cluster">
+      <div class="action-row">
+        <button class="touch-btn mini-btn accent" id="btn-phone">📱 TEL</button>
+        <button class="touch-btn mini-btn" data-weapon="0">1</button>
+        <button class="touch-btn mini-btn" data-weapon="1">2</button>
+        <button class="touch-btn mini-btn" data-weapon="2">3</button>
+      </div>
+      <div class="action-row" id="foot-actions">
+        <button class="touch-btn mini-btn" id="btn-reload">R</button>
+        <button class="touch-btn wide-btn" data-key="Space">SALTA</button>
+        <button class="touch-btn wide-btn primary" id="btn-interact">[E] USA</button>
+        <button class="touch-btn wide-btn danger" id="btn-fire">SPARA</button>
+      </div>
+      <div class="action-row" id="car-pedals">
+        <button class="touch-btn mini-btn accent" id="btn-siren">SIRENA</button>
+        <button class="touch-btn mini-btn primary" id="btn-car-exit">ESCI</button>
+        <button class="touch-btn pedal danger" data-key="Space">DRIFT</button>
+        <button class="touch-btn pedal" data-key="KeyS">FRENO</button>
+        <button class="touch-btn pedal success" data-key="KeyW">GAS</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Smartphone Overlay -->
+  <div id="phone-overlay">
+    <div class="phone-frame">
+      <div class="phone-header">
+        <div>
+          <strong style="color:#f59e0b">MetroPhone OS</strong>
+          <span id="phone-clock" class="mono" style="margin-left:10px;font-size:12px;color:#38bdf8">01/01/2023 13:24</span>
+        </div>
+        <button class="close-btn" id="btn-close-phone">Chiudi [TAB]</button>
+      </div>
+      <div class="phone-tabs" id="phone-tabs"></div>
+      <div class="phone-body" id="phone-body"></div>
+    </div>
+  </div>
+
+  <!-- Interactive Modal Overlay -->
+  <div id="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="modal-title" id="modal-title">Interazione</div>
+        <button class="close-btn" id="btn-close-modal">Chiudi</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

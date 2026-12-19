@@ -1,0 +1,88 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated player profile document scoped to Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player display name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on create and update."
+        }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "GameSave": {
+      "title": "GameSave",
+      "description": "Cloud save state for Nuova Vita: Metropoli including calendar, Euro finances, careers, reputation, inventory, and world location.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "calendarMinutes": { "type": "integer", "description": "Simulated minutes elapsed since 01/01/2023 13:24." },
+        "cashEur": { "type": "number", "description": "Cash on hand in Euro." },
+        "bankBalanceEur": { "type": "number", "description": "Bank account balance in Euro." },
+        "reputation": { "type": "integer", "description": "Player civic and career reputation." },
+        "health": { "type": "integer", "description": "Current health 0-100." },
+        "armor": { "type": "integer", "description": "Current body armor 0-100." },
+        "wantedLevel": { "type": "integer", "description": "Wanted stars 0-5." },
+        "weatherState": { "type": "string", "enum": ["SERENO", "NUVOLOSO", "PIOGGIA", "TEMPORALE", "NEBBIA"], "description": "Active weather condition." },
+        "zoneName": { "type": "string", "description": "Current map zone name." },
+        "posX": { "type": "number", "description": "World X coordinate." },
+        "posY": { "type": "number", "description": "World Y coordinate." },
+        "posZ": { "type": "number", "description": "World Z coordinate." },
+        "interiorId": { "type": "string", "description": "Active interior identifier or empty when outdoors." },
+        "elevatorFloor": { "type": "integer", "description": "Current elevator floor when inside a tower." },
+        "jobId": { "type": "string", "description": "Current employment identifier." },
+        "jobSpecialty": { "type": "string", "description": "Medical or career specialization." },
+        "jobDaysLeft": { "type": "integer", "description": "Days remaining until monthly contract renewal." },
+        "jobWarnings": { "type": "integer", "description": "Disciplinary warnings count." },
+        "onLeaveDays": { "type": "integer", "description": "Approved leave days remaining." },
+        "patientsTreated": { "type": "integer", "description": "Total patients successfully treated." },
+        "teacherCertified": { "type": "boolean", "description": "Whether the player passed the teacher exam." },
+        "medicalCertified": { "type": "boolean", "description": "Whether the player earned medical university qualification." },
+        "studentCredits": { "type": "integer", "description": "University study credits accumulated." },
+        "devGamesReleased": { "type": "integer", "description": "Number of games shipped as a game developer." },
+        "devSalaryBonus": { "type": "number", "description": "Cumulative salary bonus or penalty from game launches." },
+        "ownedWeapons": { "type": "array", "description": "Bounded list of unlocked weapon IDs." },
+        "ammo": { "type": "object", "description": "Ammo counts per weapon type." },
+        "transactions": { "type": "array", "description": "Bounded recent Euro ledger descriptions." },
+        "outfitColor": { "type": "string", "description": "Selected clothing color hex." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on last save." }
+      },
+      "required": [
+        "userId", "calendarMinutes", "cashEur", "bankBalanceEur", "reputation",
+        "health", "armor", "wantedLevel", "weatherState", "zoneName",
+        "posX", "posY", "posZ", "interiorId", "elevatorFloor",
+        "jobId", "jobSpecialty", "jobDaysLeft", "jobWarnings", "onLeaveDays",
+        "patientsTreated", "teacherCertified", "medicalCertified", "studentCredits",
+        "devGamesReleased", "devSalaryBonus", "ownedWeapons", "ammo", "transactions",
+        "outfitColor", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user player profile document."
+    },
+    "/users/{userId}/saves/{saveId}": {
+      "schema": { "$ref": "#/entities/GameSave" },
+      "description": "Per-user cloud save slot documents for Nuova Vita: Metropoli."
+    }
+  }
+}
