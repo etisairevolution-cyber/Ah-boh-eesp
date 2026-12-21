@@ -25,22 +25,30 @@ jobs:
         run: |
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           mkdir -p "$SDK_DIR/licenses"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_DIR/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
           if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
 
-      - name: Generate debug keystore if missing
+      - name: Prepare stable debug keystore
         run: |
           if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+              echo "Restored debug.keystore from debug.keystore.base64"
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "Generated fresh debug.keystore"
+            fi
           fi
 
       - name: Set up Gradle 9.3.1
@@ -49,25 +57,61 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon
+        run: gradle :app:assembleDebug --no-daemon --no-configuration-cache
+
+      - name: Verify and stage APK
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            APK_PATH="$(find app/build/outputs/apk -type f -name '*.apk' | head -n 1 || true)"
+          fi
+          if [ -z "$APK_PATH" ] || [ ! -s "$APK_PATH" ]; then
+            echo "::error::APK file was not generated!"
+            find app/build/outputs -maxdepth 4 -ls 2>/dev/null || true
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$APK_PATH" dist/NuovaVitaMetropoli.apk
+          APK_SIZE="$(du -h dist/NuovaVitaMetropoli.apk | cut -f1)"
+          echo "APK_SIZE=$APK_SIZE" >> "$GITHUB_ENV"
+          echo "Verified APK ready: dist/NuovaVitaMetropoli.apk ($APK_SIZE)"
+          ls -lh dist/NuovaVitaMetropoli.apk
 
       - name: Upload APK artifact
+        id: upload-apk
         uses: actions/upload-artifact@v4
         with:
-          name: NuovaVitaMetropoli-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: NuovaVitaMetropoli-APK-build-${{ github.run_number }}
+          path: dist/NuovaVitaMetropoli.apk
           if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
 
-      - name: Publish direct APK to Releases
+      - name: Publish versioned Release with direct APK
+        id: publish-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk NuovaVitaMetropoli.apk
-          if gh release view latest-apk >/dev/null 2>&1; then
-            gh release upload latest-apk NuovaVitaMetropoli.apk --clobber
+          TAG="v1.0.${{ github.run_number }}"
+          TITLE="Nuova Vita: Metropoli — Build #${{ github.run_number }}"
+          NOTES="Build #${{ github.run_number }} (${{ env.APK_SIZE }}). Tocca **NuovaVitaMetropoli.apk** qui sotto per scaricarlo e installarlo direttamente su Android."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/NuovaVitaMetropoli.apk --clobber
           else
-            gh release create latest-apk NuovaVitaMetropoli.apk \
-              --title "Nuova Vita: Metropoli (APK)" \
-              --notes "Scarica NuovaVitaMetropoli.apk qui sotto e installalo sul tuo telefono Android." \
+            gh release create "$TAG" dist/NuovaVitaMetropoli.apk \
+              --title "$TITLE" \
+              --notes "$NOTES" \
               --latest
           fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "APK_URL=https://github.com/${{ github.repository }}/releases/download/${TAG}/NuovaVitaMetropoli.apk" >> "$GITHUB_ENV"
+
+      - name: Write 1-Tap Download Summary
+        run: |
+          {
+            echo "## Nuova Vita: Metropoli — Build #${{ github.run_number }} pronta!"
+            echo ""
+            echo "- **Download diretto APK (Android):** [Scarica NuovaVitaMetropoli.apk (${{ env.APK_SIZE }})](${{ env.APK_URL }})"
+            echo "- **Pagina Release:** [Apri Release ${{ env.RELEASE_TAG }}](https://github.com/${{ github.repository }}/releases/tag/${{ env.RELEASE_TAG }})"
+            echo "- **Artefatto Actions:** \`NuovaVitaMetropoli-APK-build-${{ github.run_number }}\` (visibile anche nella sezione **Artifacts** qui sotto)"
+          } >> "$GITHUB_STEP_SUMMARY"
