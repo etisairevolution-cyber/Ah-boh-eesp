@@ -1,4 +1,5 @@
 import { WEATHER_META, getWeatherDisplayIcon } from './weather.js';
+import { sampleIslandCoastPolygon } from './world_flora.js';
 
 export class UiController {
   constructor(game) {
@@ -6,6 +7,13 @@ export class UiController {
     this.isModalOpen = false;
     this.onModalCloseCb = null;
     this.toastTimer = null;
+    this.policeRadioTimer = null;
+    this.cashDeltaTimer = null;
+    this._islandPoly = sampleIslandCoastPolygon(96);
+
+    // Detect touch devices so desktop keyboard badges ([E], [R], [TAB]) stay hidden on Android touchscreens
+    const isTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+    if (isTouch) document.body.classList.add('is-touch');
 
     this.input = {
       forward: false,
@@ -14,6 +22,8 @@ export class UiController {
       right: false,
       sprint: false,
       jump: false,
+      climb: false,
+      descend: false,
       fire: false
     };
     this.sprintToggle = false;
@@ -26,6 +36,7 @@ export class UiController {
     this.hpFill = document.getElementById('hp-fill');
     this.armorFill = document.getElementById('armor-fill');
     this.cashEl = document.getElementById('cash-text');
+    this.cashDeltaEl = document.getElementById('cash-delta');
     this.bankEl = document.getElementById('bank-text');
     this.repEl = document.getElementById('rep-text');
     this.wantedEl = document.getElementById('wanted-stars');
@@ -34,7 +45,12 @@ export class UiController {
     this.crosshairEl = document.getElementById('crosshair');
     this.gpsBanner = document.getElementById('gps-banner');
     this.missionBanner = document.getElementById('mission-banner');
+    this.policeRadioBar = document.getElementById('police-radio-bar');
+    this.arrestBarWrap = document.getElementById('arrest-bar-wrap');
+    this.arrestBarFill = document.getElementById('arrest-bar-fill');
     this.toastBox = document.getElementById('toast-box');
+    this.crashFadeEl = document.getElementById('crash-fade-overlay');
+    this.crashFadeText = document.getElementById('crash-fade-text');
     this.npcDialogBox = document.getElementById('npc-dialogue-box');
     this.npcSpeakerEl = document.getElementById('npc-speaker');
     this.npcLineEl = document.getElementById('npc-line');
@@ -46,6 +62,7 @@ export class UiController {
     this.steerCar = document.getElementById('steer-car');
     this.footActions = document.getElementById('foot-actions');
     this.carPedals = document.getElementById('car-pedals');
+    this.aircraftPedals = document.getElementById('aircraft-pedals');
     this.sirenBtn = document.getElementById('btn-siren');
     this.driftBtn = document.getElementById('btn-drift');
     this.weaponBtns = Array.from(document.querySelectorAll('[data-weapon]'));
@@ -78,6 +95,8 @@ export class UiController {
       if (code === 'KeyD' || code === 'ArrowRight') this.input.right = down;
       if (code === 'ShiftLeft' || code === 'ShiftRight') this.input.sprint = down;
       if (code === 'Space') this.input.jump = down;
+      if (code === 'KeyQ' || code === 'PageUp') this.input.climb = down;
+      if (code === 'KeyZ' || code === 'PageDown') this.input.descend = down;
     };
 
     window.addEventListener('keydown', (e) => {
@@ -140,6 +159,8 @@ export class UiController {
         if (keyCode === 'KeyA') this.input.left = down;
         if (keyCode === 'KeyD') this.input.right = down;
         if (keyCode === 'Space') this.input.jump = down;
+        if (keyCode === 'Climb') this.input.climb = down;
+        if (keyCode === 'Descend') this.input.descend = down;
       };
       el.addEventListener('pointerdown', (e) => {
         e.preventDefault();
@@ -207,9 +228,17 @@ export class UiController {
       this.game.handleInteract();
     });
 
+    const jetExitBtn = document.getElementById('btn-jet-exit');
+    if (jetExitBtn) {
+      jetExitBtn.addEventListener('click', () => {
+        this.game.sound.unlock();
+        this.game.handleInteract();
+      });
+    }
+
     document.getElementById('btn-siren').addEventListener('click', () => {
       this.game.sound.unlock();
-      if (this.game.playerVehicle) {
+      if (this.game.playerVehicle && this.game.playerVehicle.spec.emergency) {
         this.game.playerVehicle.sirenOn = !this.game.playerVehicle.sirenOn;
         this.showToast(this.game.playerVehicle.sirenOn ? 'Sirena / Lampeggianti ATTIVI' : 'Sirena spenta');
       }
@@ -261,11 +290,12 @@ export class UiController {
     return { dx, dy };
   }
 
-  setDrivingMode(inCar) {
+  setDrivingMode(inCar, isAircraft = false) {
     this.dpadFoot.style.display = inCar ? 'none' : 'grid';
     this.steerCar.style.display = inCar ? 'flex' : 'none';
     this.footActions.style.display = inCar ? 'none' : 'flex';
-    this.carPedals.style.display = inCar ? 'flex' : 'none';
+    this.carPedals.style.display = (inCar && !isAircraft) ? 'flex' : 'none';
+    if (this.aircraftPedals) this.aircraftPedals.style.display = (inCar && isAircraft) ? 'flex' : 'none';
     this.speedoEl.style.display = inCar ? 'flex' : 'none';
     if (this.crosshairEl) this.crosshairEl.style.display = inCar ? 'none' : 'block';
     if (inCar) this.promptBtn.style.display = 'none';
@@ -295,6 +325,58 @@ export class UiController {
     this.toastBox.classList.add('show');
     clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => this.toastBox.classList.remove('show'), 4200);
+  }
+
+  showPoliceRadio(msg) {
+    if (!this.policeRadioBar) return;
+    this.policeRadioBar.textContent = `🚨 ${msg}`;
+    this.policeRadioBar.style.display = 'block';
+    clearTimeout(this.policeRadioTimer);
+    this.policeRadioTimer = setTimeout(() => {
+      if (this.policeRadioBar) this.policeRadioBar.style.display = 'none';
+    }, 3600);
+  }
+
+  updateArrestProgress(ratio) {
+    if (!this.arrestBarWrap || !this.arrestBarFill) return;
+    if (ratio > 0.02) {
+      this.arrestBarWrap.style.display = 'flex';
+      this.arrestBarFill.style.width = `${Math.min(100, Math.round(ratio * 100))}%`;
+    } else {
+      this.arrestBarWrap.style.display = 'none';
+      this.arrestBarFill.style.width = '0%';
+    }
+  }
+
+  showCashDelta(amount) {
+    if (!this.cashDeltaEl || !amount) return;
+    const rounded = Math.round(amount);
+    if (rounded === 0) return;
+    this.cashDeltaEl.textContent = rounded > 0 ? `+€${rounded}` : `-€${Math.abs(rounded)}`;
+    this.cashDeltaEl.classList.remove('pos', 'neg', 'show');
+    this.cashDeltaEl.classList.add(rounded > 0 ? 'pos' : 'neg', 'show');
+    clearTimeout(this.cashDeltaTimer);
+    this.cashDeltaTimer = setTimeout(() => this.cashDeltaEl?.classList.remove('show'), 2200);
+  }
+
+  // Exact 1.5s Hospital Crash Fade (0.4s fade-out, 0.7s black hold, 0.4s fade-in)
+  triggerCrashFade(label, onBlackMidpoint, onComplete) {
+    if (!this.crashFadeEl) {
+      if (onBlackMidpoint) onBlackMidpoint();
+      if (onComplete) onComplete();
+      return;
+    }
+    if (this.crashFadeText) this.crashFadeText.textContent = label || "Ricovero d'urgenza • Ospedale Metropoli";
+    this.crashFadeEl.classList.add('active');
+    setTimeout(() => {
+      if (onBlackMidpoint) onBlackMidpoint();
+      setTimeout(() => {
+        this.crashFadeEl.classList.remove('active');
+        setTimeout(() => {
+          if (onComplete) onComplete();
+        }, 400);
+      }, 700);
+    }, 400);
   }
 
   showNpcDialogue(speaker, line) {
@@ -486,20 +568,33 @@ export class UiController {
     }
 
     const pv = this.game.playerVehicle;
+    if (this.crosshairEl) {
+      const showCrosshair = !pv && !this.isModalOpen && !this.game.phone.isOpen && Boolean(this.game.currentWeaponId);
+      this.crosshairEl.style.display = showCrosshair ? 'block' : 'none';
+    }
+
     if (pv) {
       const kmh = Math.round(Math.abs(pv.speed) * 3.6);
       if (pv.spec.isAircraft) {
         const alt = pv.altitude || 0;
-        const mode = pv.airborne ? `ALT ${alt}m` : 'PISTA';
-        this.speedoEl.innerHTML = `<span class="speedo-val">✈ ${kmh}</span><span class="speedo-unit">km/h</span><span class="speedo-gear">${mode}</span>`;
+        const onRunway = pv.z >= 565 && pv.z <= 634 && pv.x >= -295 && pv.x <= 215;
+        const mode = pv.airborne ? `VOLO • ALT ${alt}m` : (onRunway ? 'PISTA' : 'STRADA');
+        const hpHtml = (pv.hp !== undefined && pv.hp < 100) ? `<span class="speedo-hp">HP ${Math.max(0, Math.round(pv.hp))}%</span>` : '';
+        this.speedoEl.innerHTML = `<span class="speedo-val">✈ ${kmh}</span><span class="speedo-unit">km/h</span><span class="speedo-gear">${mode}</span>${hpHtml}`;
       } else {
         const gearLbl = pv.gear === 'R' ? 'R' : `M${pv.gear || 1}`;
         this.speedoEl.innerHTML = `<span class="speedo-val">${kmh}</span><span class="speedo-unit">km/h</span><span class="speedo-gear">${gearLbl}</span>`;
       }
-      if (this.sirenBtn) this.sirenBtn.classList.toggle('is-active', Boolean(pv.sirenOn));
+      if (this.sirenBtn) {
+        this.sirenBtn.style.display = pv.spec.emergency ? 'flex' : 'none';
+        this.sirenBtn.classList.toggle('is-active', Boolean(pv.sirenOn));
+      }
       if (this.driftBtn) this.driftBtn.classList.toggle('is-active', Boolean(this.input.jump || pv.isDrifting));
     } else {
-      if (this.sirenBtn) this.sirenBtn.classList.remove('is-active');
+      if (this.sirenBtn) {
+        this.sirenBtn.style.display = 'none';
+        this.sirenBtn.classList.remove('is-active');
+      }
       if (this.driftBtn) this.driftBtn.classList.remove('is-active');
     }
 
@@ -542,16 +637,31 @@ export class UiController {
     // Heading-up rotation aligned with vehicle heading while driving, camera yaw on foot
     const yaw = this.game.playerVehicle ? this.game.playerVehicle.heading : this.game.cameraYaw;
 
-    ctx.fillStyle = '#090e18';
+    // 360° Mediterranean Ocean background
+    ctx.fillStyle = '#0d3b52';
     ctx.fillRect(0, 0, W, H);
 
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(yaw);
 
-    // Draw Mediterranean Sea on South Coast
-    ctx.fillStyle = '#0c4a6e';
-    ctx.fillRect((-1300 - px) * scale, (650 - pz) * scale, 2600 * scale, 700 * scale);
+    // Draw exact organic Mediterranean Island landmass polygon with warm sand shoreline
+    if (this._islandPoly && this._islandPoly.length > 2) {
+      ctx.beginPath();
+      for (let i = 0; i < this._islandPoly.length; i++) {
+        const pt = this._islandPoly[i];
+        const mx = (pt.x - px) * scale;
+        const mz = (pt.z - pz) * scale;
+        if (i === 0) ctx.moveTo(mx, mz);
+        else ctx.lineTo(mx, mz);
+      }
+      ctx.closePath();
+      ctx.fillStyle = '#1f2f24';
+      ctx.fill();
+      ctx.strokeStyle = '#d9c396';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+    }
 
     // Draw Coastal Airport Runway
     ctx.fillStyle = '#475569';

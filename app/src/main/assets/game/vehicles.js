@@ -77,13 +77,13 @@ const _caliperMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, metalness:
 const _glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0f172a, metalness: 0.22, roughness: 0.06, clearcoat: 1.0, transparent: true, opacity: 0.58 });
 const _bumperMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.48, roughness: 0.45 });
 const _chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.92, roughness: 0.14 });
-const _headlightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff3c4, emissiveIntensity: 1.35 });
+const _headlightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff3c4, emissiveIntensity: 0.05 });
 // Cone tip at +Z (headlight lens), wide beam opening strictly forward toward -Z!
 const _coneGeo = new THREE.ConeGeometry(1.55, 8.2, 14, 1, true);
 _coneGeo.rotateX(Math.PI / 2);
 const _coneMat = new THREE.MeshBasicMaterial({ color: 0xfff4d2, transparent: true, opacity: 0.055, side: THREE.DoubleSide, depthWrite: false });
 
-// Soft radial ground contact shadow texture shared across all vehicles
+// Soft radial ground contact shadow texture shared across all vehicles, player & NPCs
 function createContactShadowTexture() {
   const c = document.createElement('canvas');
   c.width = 128; c.height = 128;
@@ -97,8 +97,9 @@ function createContactShadowTexture() {
   const tex = new THREE.CanvasTexture(c);
   return tex;
 }
+const _contactShadowTex = createContactShadowTexture();
 const _contactShadowMat = new THREE.MeshBasicMaterial({
-  map: createContactShadowTexture(),
+  map: _contactShadowTex,
   transparent: true,
   opacity: 0.56,
   depthWrite: false,
@@ -106,6 +107,23 @@ const _contactShadowMat = new THREE.MeshBasicMaterial({
   polygonOffsetFactor: -1,
   polygonOffsetUnits: -1
 });
+
+export function attachContactShadow(parent, w = 1.0, l = 1.0, opacity = 0.52) {
+  const mat = opacity === 0.56 ? _contactShadowMat : new THREE.MeshBasicMaterial({
+    map: _contactShadowTex,
+    transparent: true,
+    opacity,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, l), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = 0.04;
+  if (parent) parent.add(mesh);
+  return mesh;
+}
 
 // Soft radial tire drift smoke texture
 function createSmokeTexture() {
@@ -257,12 +275,13 @@ function buildHighPolyPrivateJetMesh() {
     if (isFront) frontPivots.push(piv);
   }
 
-  const taillightMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff2222, emissiveIntensity: 1.5 });
+  const taillightMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff2222, emissiveIntensity: 0.4 });
   const driverMesh = createSeatedDriverMesh(false);
   driverMesh.position.set(0, 1.35, -3.3);
   bodyGroup.add(driverMesh);
+  const contactShadow = attachContactShadow(root, 12.6, 13.5, 0.48);
 
-  return { root, bodyGroup, wheels, frontPivots, cones: [], strobes: null, taillightMat, driverMesh, spec };
+  return { root, bodyGroup, wheels, frontPivots, cones: [], strobes: null, taillightMat, driverMesh, contactShadow, spec };
 }
 
 export function buildSculptedVehicleMesh(type, overrideColor = null) {
@@ -293,10 +312,10 @@ export function buildSculptedVehicleMesh(type, overrideColor = null) {
 
   const bodyMat = new THREE.MeshPhysicalMaterial({
     color: overrideColor !== null ? overrideColor : spec.color,
-    metalness: 0.62,
-    roughness: 0.2,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.06
+    metalness: 0.52,
+    roughness: 0.24,
+    clearcoat: 0.75,
+    clearcoatRoughness: 0.1
   });
 
   const chassis = new THREE.Mesh(extrudeGeo, bodyMat);
@@ -460,6 +479,7 @@ export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a
   const pelvis = new THREE.Group();
   pelvis.position.y = 0.94;
   root.add(pelvis);
+  const contactShadow = attachContactShadow(root, 0.92, 0.92, 0.48);
 
   const skinMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.6 });
   const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.52 });
@@ -588,6 +608,7 @@ export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a
     headGroup,
     shirtMat,
     weaponGroup,
+    contactShadow,
     setWeapon(type) {
       weaponGroup.visible = Boolean(type);
       if (type === 'shotgun') gunBody.scale.set(1.1, 1.1, 2.0);
@@ -604,18 +625,29 @@ export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a
         return;
       }
       pelvis.rotation.x = THREE.MathUtils.lerp(pelvis.rotation.x, 0, Math.min(1, dt * 10));
-      const moving = speed > 0.2;
-      phase += dt * (moving ? Math.min(14, 5 + speed * 1.1) : 2.1);
-      const swing = moving ? Math.min(0.85, speed * 0.11) : 0;
+      const moving = speed >= 0.15;
+      phase += dt * (moving ? Math.min(14, 5 + speed * 1.15) : 1.9);
+      const damp = Math.min(1, dt * 16);
 
-      pelvis.position.y = 0.94 + (moving ? Math.abs(Math.sin(phase)) * 0.06 : Math.sin(phase) * 0.014);
-      legL.hip.rotation.x = Math.sin(phase) * swing;
-      legR.hip.rotation.x = -Math.sin(phase) * swing;
-      legL.knee.rotation.x = Math.max(0, -Math.cos(phase) * swing * 0.95);
-      legR.knee.rotation.x = Math.max(0, Math.cos(phase) * swing * 0.95);
-
-      armL.shoulder.rotation.x = -Math.sin(phase) * swing * 0.8;
-      armL.elbow.rotation.x = -Math.abs(Math.sin(phase)) * 0.35;
+      if (moving) {
+        const swing = Math.min(0.85, speed * 0.115);
+        pelvis.position.y = 0.94 + Math.abs(Math.sin(phase)) * 0.055;
+        legL.hip.rotation.x = Math.sin(phase) * swing;
+        legR.hip.rotation.x = -Math.sin(phase) * swing;
+        legL.knee.rotation.x = Math.max(0, -Math.cos(phase) * swing * 0.95);
+        legR.knee.rotation.x = Math.max(0, Math.cos(phase) * swing * 0.95);
+        armL.shoulder.rotation.x = -Math.sin(phase) * swing * 0.8;
+        armL.elbow.rotation.x = -Math.abs(Math.sin(phase)) * 0.35;
+      } else {
+        // Immediate clean return to idle stance — zero foot sliding when standing still!
+        pelvis.position.y = THREE.MathUtils.lerp(pelvis.position.y, 0.94 + Math.sin(phase) * 0.011, damp);
+        legL.hip.rotation.x = THREE.MathUtils.lerp(legL.hip.rotation.x, 0, damp);
+        legR.hip.rotation.x = THREE.MathUtils.lerp(legR.hip.rotation.x, 0, damp);
+        legL.knee.rotation.x = THREE.MathUtils.lerp(legL.knee.rotation.x, 0, damp);
+        legR.knee.rotation.x = THREE.MathUtils.lerp(legR.knee.rotation.x, 0, damp);
+        armL.shoulder.rotation.x = THREE.MathUtils.lerp(armL.shoulder.rotation.x, 0, damp);
+        armL.elbow.rotation.x = THREE.MathUtils.lerp(armL.elbow.rotation.x, -0.05, damp);
+      }
 
       recoil = Math.max(0, recoil - dt * 6);
       if (aiming) {
@@ -625,9 +657,14 @@ export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a
         armR.shoulder.rotation.x = 0.42 + Math.sin(phase * 2.2) * 0.18;
         armR.elbow.rotation.x = -0.65;
         headGroup.rotation.y = Math.sin(phase * 1.1) * 0.18;
-      } else {
+      } else if (moving) {
+        const swing = Math.min(0.85, speed * 0.115);
         armR.shoulder.rotation.x = Math.sin(phase) * swing * 0.8;
         armR.elbow.rotation.x = -Math.abs(Math.cos(phase)) * 0.35;
+        headGroup.rotation.y = THREE.MathUtils.lerp(headGroup.rotation.y, 0, Math.min(1, dt * 6));
+      } else {
+        armR.shoulder.rotation.x = THREE.MathUtils.lerp(armR.shoulder.rotation.x, 0, damp);
+        armR.elbow.rotation.x = THREE.MathUtils.lerp(armR.elbow.rotation.x, -0.05, damp);
         headGroup.rotation.y = THREE.MathUtils.lerp(headGroup.rotation.y, 0, Math.min(1, dt * 6));
       }
     },
@@ -637,11 +674,12 @@ export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a
 }
 
 export class VehicleManager {
-  constructor(scene, world, sound, onPoliceDismount = null) {
+  constructor(scene, world, sound, onPoliceDismount = null, onJetCrash = null) {
     this.scene = scene;
     this.world = world;
     this.sound = sound;
     this.onPoliceDismount = onPoliceDismount;
+    this.onJetCrash = onJetCrash;
     this.vehicles = [];
     this.skidMarks = [];
     this.skidIndex = 0;
@@ -649,12 +687,22 @@ export class VehicleManager {
     this.sparkIndex = 0;
     this.smokePuffs = [];
     this.smokeIndex = 0;
+    this.explosionParticles = [];
+    this.explosionFlashLight = null;
+    this.explosionFlashTimer = 0;
     this.lastImpactIntensity = 0;
+    this.cameraShakeRequest = null;
+    this.maxTraffic = 16;
 
     this._initSkidPool();
     this._initSparkPool();
     this._initSmokePool();
+    this._initExplosionPool();
     this._spawnInitialFleet();
+  }
+
+  setMaxTraffic(limit) {
+    this.maxTraffic = Math.max(4, Math.min(40, Math.round(limit)));
   }
 
   _initSkidPool() {
@@ -678,9 +726,9 @@ export class VehicleManager {
   }
 
   _initSparkPool() {
-    const geo = new THREE.BoxGeometry(0.12, 0.12, 0.28);
-    const mat = new THREE.MeshBasicMaterial({ color: 0xfde047 });
-    for (let i = 0; i < 42; i++) {
+    const geo = new THREE.BoxGeometry(0.14, 0.14, 0.34);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffb703 });
+    for (let i = 0; i < 72; i++) {
       const m = new THREE.Mesh(geo, mat);
       m.visible = false;
       this.scene.add(m);
@@ -689,7 +737,7 @@ export class VehicleManager {
   }
 
   _initSmokePool() {
-    for (let i = 0; i < 48; i++) {
+    for (let i = 0; i < 56; i++) {
       const mat = new THREE.SpriteMaterial({
         map: _smokeTex,
         color: 0xdbe3ed,
@@ -702,6 +750,38 @@ export class VehicleManager {
       this.scene.add(spr);
       this.smokePuffs.push({ spr, mat, vx: 0, vy: 0, vz: 0, ttl: 0, maxTtl: 0.55, size: 0.55 });
     }
+  }
+
+  _initExplosionPool() {
+    const fireColors = [0xff6a1a, 0xffd166];
+    const fireGeo = new THREE.SphereGeometry(0.65, 8, 6);
+    const smokeGeo = new THREE.SphereGeometry(0.95, 8, 6);
+    for (let i = 0; i < 38; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: fireColors[i % 2],
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false
+      });
+      const mesh = new THREE.Mesh(fireGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.explosionParticles.push({ kind: 'fire', mesh, mat, vx: 0, vy: 0, vz: 0, ttl: 0, maxTtl: 0.7, baseScale: 1 });
+    }
+    for (let i = 0; i < 24; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x2b2d30,
+        transparent: true,
+        opacity: 0.82,
+        depthWrite: false
+      });
+      const mesh = new THREE.Mesh(smokeGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.explosionParticles.push({ kind: 'smoke', mesh, mat, vx: 0, vy: 0, vz: 0, ttl: 0, maxTtl: 1.25, baseScale: 1.2 });
+    }
+    this.explosionFlashLight = new THREE.PointLight(0xff8c2b, 0, 55, 1.5);
+    this.scene.add(this.explosionFlashLight);
   }
 
   _emitTireSmoke(v) {
@@ -720,22 +800,83 @@ export class VehicleManager {
       p.maxTtl = 0.42 + Math.random() * 0.26;
       p.ttl = p.maxTtl;
       p.size = 0.52 + Math.random() * 0.28;
+      p.mat.color.setHex(0xdbe3ed);
       p.spr.scale.set(p.size, p.size, 1);
       p.mat.opacity = 0.34;
       p.spr.visible = true;
     }
   }
 
-  _emitSparks(x, y, z, count = 8) {
+  _emitSmokeBurst(x, y, z, count = 6, colorHex = 0x9ca3af) {
+    for (let i = 0; i < count; i++) {
+      const p = this.smokePuffs[this.smokeIndex];
+      this.smokeIndex = (this.smokeIndex + 1) % this.smokePuffs.length;
+      p.spr.position.set(x + (Math.random() - 0.5) * 0.9, y + (Math.random() - 0.5) * 0.5, z + (Math.random() - 0.5) * 0.9);
+      p.vx = (Math.random() - 0.5) * 4.5;
+      p.vy = 1.6 + Math.random() * 2.4;
+      p.vz = (Math.random() - 0.5) * 4.5;
+      p.maxTtl = 0.75 + Math.random() * 0.35;
+      p.ttl = p.maxTtl;
+      p.size = 1.1 + Math.random() * 0.7;
+      p.mat.color.setHex(colorHex);
+      p.spr.scale.set(p.size, p.size, 1);
+      p.mat.opacity = 0.55;
+      p.spr.visible = true;
+    }
+  }
+
+  _emitSparks(x, y, z, count = 8, fixedTtl = null) {
     for (let i = 0; i < count; i++) {
       const sp = this.sparks[this.sparkIndex];
       this.sparkIndex = (this.sparkIndex + 1) % this.sparks.length;
-      sp.mesh.position.set(x, y + 0.65, z);
-      sp.vx = (Math.random() - 0.5) * 12;
-      sp.vy = 2.8 + Math.random() * 5.2;
-      sp.vz = (Math.random() - 0.5) * 12;
-      sp.ttl = 0.24 + Math.random() * 0.24;
+      sp.mesh.position.set(x, y + (fixedTtl ? 0 : 0.65), z);
+      sp.vx = (Math.random() - 0.5) * 14;
+      sp.vy = 2.8 + Math.random() * 6.5;
+      sp.vz = (Math.random() - 0.5) * 14;
+      sp.ttl = fixedTtl !== null ? fixedTtl : (0.24 + Math.random() * 0.24);
       sp.mesh.visible = true;
+    }
+  }
+
+  _emitJetExplosion(pos) {
+    let fireLeft = 35;
+    let smokeLeft = 20;
+    for (const ep of this.explosionParticles) {
+      if (ep.kind === 'fire' && fireLeft > 0) {
+        fireLeft--;
+        ep.mesh.position.set(pos.x + (Math.random() - 0.5) * 1.4, pos.y + (Math.random() - 0.5) * 1.4, pos.z + (Math.random() - 0.5) * 1.4);
+        const theta = Math.random() * Math.PI * 2;
+        const elev = (Math.random() - 0.3) * Math.PI;
+        const spd = 6 + Math.random() * 14;
+        ep.vx = Math.cos(theta) * Math.cos(elev) * spd;
+        ep.vy = Math.sin(elev) * spd + 3.5;
+        ep.vz = Math.sin(theta) * Math.cos(elev) * spd;
+        ep.maxTtl = 0.55 + Math.random() * 0.35;
+        ep.ttl = ep.maxTtl;
+        ep.baseScale = 0.75 + Math.random() * 0.9;
+        ep.mesh.scale.setScalar(ep.baseScale);
+        ep.mat.opacity = 0.95;
+        ep.mesh.visible = true;
+      } else if (ep.kind === 'smoke' && smokeLeft > 0) {
+        smokeLeft--;
+        ep.mesh.position.set(pos.x + (Math.random() - 0.5) * 2.0, pos.y + (Math.random() - 0.5) * 1.6, pos.z + (Math.random() - 0.5) * 2.0);
+        const theta = Math.random() * Math.PI * 2;
+        const spd = 3 + Math.random() * 7;
+        ep.vx = Math.cos(theta) * spd;
+        ep.vy = 2.8 + Math.random() * 5.2;
+        ep.vz = Math.sin(theta) * spd;
+        ep.maxTtl = 1.0 + Math.random() * 0.6;
+        ep.ttl = ep.maxTtl;
+        ep.baseScale = 1.15 + Math.random() * 1.1;
+        ep.mesh.scale.setScalar(ep.baseScale);
+        ep.mat.opacity = 0.82;
+        ep.mesh.visible = true;
+      }
+    }
+    if (this.explosionFlashLight) {
+      this.explosionFlashLight.position.copy(pos);
+      this.explosionFlashLight.intensity = 18.0;
+      this.explosionFlashTimer = 0.18;
     }
   }
 
@@ -777,16 +918,24 @@ export class VehicleManager {
       knockedTimer: 0,
       skidTimer: 0,
       smokeTimer: 0,
+      lodActive: true,
       // Tactical Police 4-State AI fields (ZERO circling!)
       policeState: type === 'polizia' ? 'patrol' : 'none',
       stuckTimer: 0,
       backupTimer: 0,
       dismountedOfficers: [],
-      // Aircraft flight fields
+      // Aircraft flight & 3-zone building collision fields
       airborne: false,
       altitude: 0,
       flightPitch: 0,
-      flightRoll: 0
+      flightRoll: 0,
+      rollVel: 0,
+      hp: 100,
+      maxHp: 100,
+      state: 'active',
+      respawnTimer: 0,
+      hitCooldownMap: new Map(),
+      homePos: { x, z, heading }
     };
     this.vehicles.push(v);
     return v;
@@ -804,66 +953,67 @@ export class VehicleManager {
     // Flyable High-Poly Coastal Private Jet right on the Airport Runway 09!
     this.spawnVehicle('jet', -175, 598, -Math.PI / 2, false);
     // Parked airport shuttle SUV near Terminal
-    this.spawnVehicle('suv', -66, 444, Math.PI, false, 0xf8fafc);
+    this.spawnVehicle('suv', -74, 442, Math.PI, false, 0xf8fafc);
 
     // Country town parked vehicles (Valverde & Pietralta)
     this.spawnVehicle('fuoristrada', -14, -860, 0, false, 0x9a3412);
     this.spawnVehicle('berlina', 922, 16, Math.PI / 2, false, 0x0f766e);
 
-    // 2. Tactical Police Patrol Fleet (real visible officers at wheel!)
-    this.spawnVehicle('polizia', 3.5, -90, Math.PI, true, null, { axis: 'z', dir: 1, lane: 3.5, min: -290, max: 290 });
-    this.spawnVehicle('polizia', -62.5, 110, 0, true, null, { axis: 'z', dir: -1, lane: -62.5, min: -290, max: 290 });
-    this.spawnVehicle('polizia', 120, 69.5, Math.PI / 2, true, null, { axis: 'x', dir: -1, lane: 69.5, min: -290, max: 290 });
-    this.spawnVehicle('polizia', -140, -62.5, -Math.PI / 2, true, null, { axis: 'x', dir: 1, lane: -62.5, min: -290, max: 290 });
+    // 2. Tactical Police Patrol Fleet (strict Italian RIGHT-HAND lane rule!)
+    // North (dir -1, h 0) => +3.5; South (dir +1, h PI) => -3.5; East (dir +1, h -PI/2) => +3.5; West (dir -1, h PI/2) => -3.5
+    this.spawnVehicle('polizia', -3.5, -90, Math.PI, true, null, { axis: 'z', dir: 1, ave: 0, lane: -3.5, min: -260, max: 260 });
+    this.spawnVehicle('polizia', -62.5, 110, 0, true, null, { axis: 'z', dir: -1, ave: -66, lane: -62.5, min: -260, max: 260 });
+    this.spawnVehicle('polizia', 120, 62.5, Math.PI / 2, true, null, { axis: 'x', dir: -1, ave: 66, lane: 62.5, min: -260, max: 260 });
+    this.spawnVehicle('polizia', -140, -62.5, -Math.PI / 2, true, null, { axis: 'x', dir: 1, ave: -66, lane: -62.5, min: -260, max: 260 });
 
-    // 3. DENSE HIGHWAY & HIGH MOUNTAIN BRIDGE TRAFFIC (East Cable-Stayed Viaduct A4 + North Arch Viaduct A1 + Airport Highway!)
+    // 3. HIGHWAY & VIADUCT TRAFFIC (Strict right-hand lanes + continuous ends)
     const hwyColors = [0x1d4ed8, 0xdc2626, 0xf8fafc, 0x0f172a, 0xd97706, 0x059669, 0x64748b, 0x7c3aed];
     const hwyTypes = ['berlina', 'suv', 'sportiva', 'fuoristrada', 'camion_rifiuti', 'berlina'];
 
-    // East High Mountain Cable-Stayed Bridge (x: 335..845, both fast lanes z = +5.2 & z = -5.2!)
+    // East Viaduct A4 (z=0, x: 315..880 — East dir +1 => z = +5.2, West dir -1 => z = -5.2)
     for (let i = 0; i < 4; i++) {
-      this.spawnVehicle(hwyTypes[i % hwyTypes.length], 370 + i * 115, 5.2, -Math.PI / 2, true, hwyColors[i], {
-        axis: 'x', dir: 1, lane: 5.2, min: 340, max: 835, isHighway: true
+      this.spawnVehicle(hwyTypes[i % hwyTypes.length], 370 + i * 118, 5.2, -Math.PI / 2, true, hwyColors[i], {
+        axis: 'x', dir: 1, ave: 0, lane: 5.2, min: 300, max: 885, isHighway: true
       });
-      this.spawnVehicle(hwyTypes[(i + 2) % hwyTypes.length], 810 - i * 115, -5.2, Math.PI / 2, true, hwyColors[(i + 4) % hwyColors.length], {
-        axis: 'x', dir: -1, lane: -5.2, min: 340, max: 835, isHighway: true
+      this.spawnVehicle(hwyTypes[(i + 2) % hwyTypes.length], 820 - i * 118, -5.2, Math.PI / 2, true, hwyColors[(i + 4) % hwyColors.length], {
+        axis: 'x', dir: -1, ave: 0, lane: -5.2, min: 300, max: 885, isHighway: true
       });
     }
 
-    // North Elevated Arch Viaduct (z: -340..-785, both fast lanes x = +5.2 & x = -5.2!)
+    // North Viaduct A1 (x=0, z: -835..-300 — North dir -1 => x = +5.2, South dir +1 => x = -5.2)
     for (let i = 0; i < 4; i++) {
-      this.spawnVehicle(hwyTypes[(i + 1) % hwyTypes.length], 5.2, -370 - i * 105, 0, true, hwyColors[(i + 2) % hwyColors.length], {
-        axis: 'z', dir: -1, lane: 5.2, min: -775, max: -340, isHighway: true
+      this.spawnVehicle(hwyTypes[(i + 1) % hwyTypes.length], 5.2, -370 - i * 108, 0, true, hwyColors[(i + 2) % hwyColors.length], {
+        axis: 'z', dir: -1, ave: 0, lane: 5.2, min: -835, max: -300, isHighway: true
       });
-      this.spawnVehicle(hwyTypes[(i + 3) % hwyTypes.length], -5.2, -750 + i * 105, Math.PI, true, hwyColors[(i + 5) % hwyColors.length], {
-        axis: 'z', dir: 1, lane: -5.2, min: -775, max: -340, isHighway: true
+      this.spawnVehicle(hwyTypes[(i + 3) % hwyTypes.length], -5.2, -770 + i * 108, Math.PI, true, hwyColors[(i + 5) % hwyColors.length], {
+        axis: 'z', dir: 1, ave: 0, lane: -5.2, min: -835, max: -300, isHighway: true
       });
     }
 
-    // Coastal Airport Highway traffic (x = -66, z: 220..445)
-    this.spawnVehicle('berlina', -62.5, 360, Math.PI, true, 0xf59e0b, { axis: 'z', dir: 1, lane: -62.5, min: 210, max: 445, isHighway: true });
-    this.spawnVehicle('suv', -69.5, 420, 0, true, 0x0ea5e9, { axis: 'z', dir: -1, lane: -69.5, min: 210, max: 445, isHighway: true });
+    // Coastal Airport Highway (x=-66, z: 210..438 — South dir +1 => x = -69.5, North dir -1 => x = -62.5)
+    this.spawnVehicle('berlina', -69.5, 340, Math.PI, true, 0xf59e0b, { axis: 'z', dir: 1, ave: -66, lane: -69.5, min: 205, max: 438, isHighway: true });
+    this.spawnVehicle('suv', -62.5, 410, 0, true, 0x0ea5e9, { axis: 'z', dir: -1, ave: -66, lane: -62.5, min: 205, max: 438, isHighway: true });
 
-    // 4. LIVELY URBAN METROPOLI TRAFFIC (Obeys 3D Traffic Lights & Pedestrian Crosswalks!)
+    // 4. URBAN METROPOLI TRAFFIC (100% Right-Hand Lane Rule + Smooth Turns at Ends!)
     const urbanRoutes = [
-      { type: 'berlina', x: 3.5, z: -180, h: Math.PI, axis: 'z', dir: 1, lane: 3.5, col: 0x0ea5e9 },
-      { type: 'suv', x: -3.5, z: 165, h: 0, axis: 'z', dir: -1, lane: -3.5, col: 0x475569 },
-      { type: 'sportiva', x: 69.5, z: -240, h: Math.PI, axis: 'z', dir: 1, lane: 69.5, col: 0xe11d48 },
-      { type: 'berlina', x: 62.5, z: 210, h: 0, axis: 'z', dir: -1, lane: 62.5, col: 0xf59e0b },
-      { type: 'fuoristrada', x: -69.5, z: -150, h: Math.PI, axis: 'z', dir: 1, lane: -69.5, col: 0x16a34a },
-      { type: 'berlina', x: -135.5, z: 180, h: 0, axis: 'z', dir: -1, lane: -135.5, col: 0x9333ea },
-      { type: 'suv', x: 135.5, z: -90, h: Math.PI, axis: 'z', dir: 1, lane: 135.5, col: 0xf8fafc },
-      { type: 'berlina', x: 190, z: 3.5, h: Math.PI / 2, axis: 'x', dir: -1, lane: 3.5, col: 0x2563eb },
-      { type: 'sportiva', x: -190, z: -3.5, h: -Math.PI / 2, axis: 'x', dir: 1, lane: -3.5, col: 0xd97706 },
-      { type: 'suv', x: 240, z: -62.5, h: Math.PI / 2, axis: 'x', dir: -1, lane: -62.5, col: 0x0f172a },
-      { type: 'berlina', x: -210, z: 62.5, h: -Math.PI / 2, axis: 'x', dir: 1, lane: 62.5, col: 0x10b981 },
-      { type: 'camion_rifiuti', x: 150, z: 135.5, h: Math.PI / 2, axis: 'x', dir: -1, lane: 135.5, col: 0x65a30d },
-      { type: 'berlina', x: -160, z: -135.5, h: -Math.PI / 2, axis: 'x', dir: 1, lane: -135.5, col: 0xf43f5e },
-      { type: 'suv', x: 100, z: 194.5, h: Math.PI / 2, axis: 'x', dir: -1, lane: 194.5, col: 0x3b82f6 }
+      { type: 'berlina', x: -3.5, z: -180, h: Math.PI, axis: 'z', dir: 1, ave: 0, lane: -3.5, col: 0x0ea5e9 },
+      { type: 'suv', x: 3.5, z: 165, h: 0, axis: 'z', dir: -1, ave: 0, lane: 3.5, col: 0x475569 },
+      { type: 'sportiva', x: 62.5, z: -220, h: Math.PI, axis: 'z', dir: 1, ave: 66, lane: 62.5, col: 0xe11d48 },
+      { type: 'berlina', x: 69.5, z: 200, h: 0, axis: 'z', dir: -1, ave: 66, lane: 69.5, col: 0xf59e0b },
+      { type: 'fuoristrada', x: -69.5, z: -150, h: Math.PI, axis: 'z', dir: 1, ave: -66, lane: -69.5, col: 0x16a34a },
+      { type: 'berlina', x: -128.5, z: 180, h: 0, axis: 'z', dir: -1, ave: -132, lane: -128.5, col: 0x9333ea },
+      { type: 'suv', x: 128.5, z: -90, h: Math.PI, axis: 'z', dir: 1, ave: 132, lane: 128.5, col: 0xf8fafc },
+      { type: 'berlina', x: 190, z: -3.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: 0, lane: -3.5, col: 0x2563eb },
+      { type: 'sportiva', x: -190, z: 3.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: 0, lane: 3.5, col: 0xd97706 },
+      { type: 'suv', x: 220, z: -69.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: -66, lane: -69.5, col: 0x0f172a },
+      { type: 'berlina', x: -210, z: 69.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: 66, lane: 69.5, col: 0x10b981 },
+      { type: 'camion_rifiuti', x: 150, z: 128.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: 132, lane: 128.5, col: 0x65a30d },
+      { type: 'berlina', x: -160, z: -128.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: -132, lane: -128.5, col: 0xf43f5e },
+      { type: 'suv', x: 100, z: 194.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: 198, lane: 194.5, col: 0x3b82f6 }
     ];
     for (const r of urbanRoutes) {
       this.spawnVehicle(r.type, r.x, r.z, r.h, true, r.col, {
-        axis: r.axis, dir: r.dir, lane: r.lane, min: -305, max: 305, isHighway: false
+        axis: r.axis, dir: r.dir, ave: r.ave, lane: r.lane, min: -264, max: 264, isHighway: false
       });
     }
   }
@@ -927,6 +1077,7 @@ export class VehicleManager {
     let minD = Infinity;
     let type = 'police';
     for (const v of this.vehicles) {
+      if (!v.lodActive || v.state === 'crashing') continue;
       const active = v.sirenOn || (v.type === 'polizia' && wantedLevel > 0);
       if (!active) continue;
       const d = Math.hypot(v.x - px, v.z - pz);
@@ -935,8 +1086,8 @@ export class VehicleManager {
         type = v.type === 'ambulanza' ? 'ambulance' : 'police';
       }
     }
-    if (minD > 115) return { volume: 0, type };
-    const vol = Math.pow(Math.max(0, 1 - minD / 115), 1.5);
+    if (minD > 90) return { volume: 0, type };
+    const vol = Math.pow(Math.max(0, 1 - minD / 90), 1.5);
     return { volume: vol, type };
   }
 
@@ -1008,12 +1159,18 @@ export class VehicleManager {
       const vn = v.vx * hitNx + v.vz * hitNz;
       if (vn < 0) {
         const impact = Math.abs(vn);
-        // Elastic sliding on viaduct & perimeter guardrails (vLat *= -0.25 bounce, preserves forward glide!)
+        // Elastic smooth sliding on viaduct & perimeter guardrails (never snaps speed to 0 or flips!)
         if (hitTag === 'guardrail') {
-          v.vx -= hitNx * vn * 1.25;
-          v.vz -= hitNz * vn * 1.25;
-          v.vx *= 0.92;
-          v.vz *= 0.92;
+          v.vx -= hitNx * vn * 1.18;
+          v.vz -= hitNz * vn * 1.18;
+          v.vx *= 0.94;
+          v.vz *= 0.94;
+        } else if (hitTag === 'lamp' || hitTag === 'pole') {
+          // Soft glance off streetlamp / signpost (speed *= 0.75 instead of dead stop!)
+          v.vx -= hitNx * vn * 1.15;
+          v.vz -= hitNz * vn * 1.15;
+          v.vx *= 0.75;
+          v.vz *= 0.75;
         } else {
           v.vx -= hitNx * vn * 1.25;
           v.vz -= hitNz * vn * 1.25;
@@ -1132,18 +1289,23 @@ export class VehicleManager {
   _hasTrafficObstacleAhead(v, playerPos, npcs) {
     const fx = -Math.sin(v.heading);
     const fz = -Math.cos(v.heading);
-    const checkDist = Math.max(11.5, Math.abs(v.speed) * 0.8 + 5.0);
+    const rx = Math.cos(v.heading);
+    const rz = -Math.sin(v.heading);
+    const checkDist = Math.max(8.5, Math.abs(v.speed) * 0.85 + 5.5);
 
-    // 1. Vehicles ahead in same lane
+    // 1. Oriented frontal box against ALL vehicles & parked/landed aircraft (full footprint including wingspan!)
     for (const other of this.vehicles) {
-      if (other === v || other.airborne) continue;
-      if (Math.abs(other.y - v.y) > 3.5) continue;
+      if (other === v || !other.lodActive || other.state === 'crashing') continue;
+      if (other.airborne && other.y > v.y + 4.5) continue;
+      if (Math.abs(other.y - v.y) > 4.2) continue;
       const dx = other.x - v.x;
       const dz = other.z - v.z;
       const fwd = dx * fx + dz * fz;
-      if (fwd > 1.8 && fwd < checkDist) {
-        const lat = Math.abs(dx * (-fz) + dz * fx);
-        if (lat < (v.spec.width + other.spec.width) * 0.62) return true;
+      const otherHalfLen = other.spec.isAircraft ? 7.2 : other.spec.length * 0.55;
+      const otherHalfWid = other.spec.isAircraft ? 7.4 : other.spec.width * 0.62;
+      if (fwd > 1.2 && fwd < checkDist + otherHalfLen) {
+        const lat = Math.abs(dx * rx + dz * rz);
+        if (lat < v.spec.width * 0.58 + otherHalfWid) return true;
       }
     }
     // 2. Player on foot directly in front
@@ -1152,7 +1314,7 @@ export class VehicleManager {
       const dz = playerPos.z - v.z;
       const fwd = dx * fx + dz * fz;
       if (fwd > 1.5 && fwd < 10.5) {
-        const lat = Math.abs(dx * (-fz) + dz * fx);
+        const lat = Math.abs(dx * rx + dz * rz);
         if (lat < v.spec.width * 0.82) return true;
       }
     }
@@ -1160,13 +1322,13 @@ export class VehicleManager {
     if (npcs) {
       for (let i = 0; i < npcs.length; i++) {
         const n = npcs[i];
-        if (n.fallen) continue;
+        if (n.fallen || (n.rig && !n.rig.root.visible)) continue;
         const dx = n.x - v.x;
         const dz = n.z - v.z;
         if (Math.abs(dx) > 12 || Math.abs(dz) > 12) continue;
         const fwd = dx * fx + dz * fz;
         if (fwd > 1.6 && fwd < 9.5) {
-          const lat = Math.abs(dx * (-fz) + dz * fx);
+          const lat = Math.abs(dx * rx + dz * rz);
           if (lat < v.spec.width * 0.78) return true;
         }
       }
@@ -1174,11 +1336,163 @@ export class VehicleManager {
     return false;
   }
 
+  _triggerJetCrash(v, impactPoint) {
+    if (v.state === 'crashing') return;
+    v.state = 'crashing';
+    v.hp = 0;
+    v.speed = 0;
+    v.vx = 0;
+    v.vy = 0;
+    v.vz = 0;
+    v.airborne = false;
+    v.flightPitch = 0;
+    v.flightRoll = 0;
+    v.rollVel = 0;
+    v.root.visible = false;
+    v.respawnTimer = 15.0;
+
+    this._emitJetExplosion(impactPoint);
+    this.cameraShakeRequest = { amp: 0.65, dur: 0.6 };
+    this.lastImpactIntensity = 1.0;
+    this.sound?.playExplosion();
+    if (this.onJetCrash) this.onJetCrash(v, impactPoint);
+  }
+
+  // Exact 3-Zone Building AABB Collision for Jet Privato Coastal (#40)
+  _resolveJetBuildingCollision(v, dt) {
+    if (!this.world || !this.world.buildingAABBs || v.state === 'crashing') return;
+
+    // Tick down per-building 0.6s cooldown map
+    for (const [bid, t] of v.hitCooldownMap.entries()) {
+      const nt = t - dt;
+      if (nt <= 0) v.hitCooldownMap.delete(bid);
+      else v.hitCooldownMap.set(bid, nt);
+    }
+
+    const margin = 0.6;
+    const jetRadius = 3.2;
+    const jetCenter = new THREE.Vector3(v.x, v.y + 1.45, v.z);
+    const euler = new THREE.Euler(v.flightPitch, v.heading, v.flightRoll, 'YXZ');
+    const jetQuat = new THREE.Quaternion().setFromEuler(euler);
+    const invQuat = jetQuat.clone().invert();
+    const worldForward = new THREE.Vector3(0, 0, -1).applyQuaternion(jetQuat).normalize();
+    const vel = new THREE.Vector3(v.vx, v.vy, v.vz);
+
+    for (let i = 0; i < this.world.buildingAABBs.length; i++) {
+      const b = this.world.buildingAABBs[i];
+      const minX = b.minX - margin, maxX = b.maxX + margin;
+      const minY = b.minY - margin, maxY = b.maxY + margin;
+      const minZ = b.minZ - margin, maxZ = b.maxZ + margin;
+
+      const cx = THREE.MathUtils.clamp(jetCenter.x, minX, maxX);
+      const cy = THREE.MathUtils.clamp(jetCenter.y, minY, maxY);
+      const cz = THREE.MathUtils.clamp(jetCenter.z, minZ, maxZ);
+      const closestPoint = new THREE.Vector3(cx, cy, cz);
+
+      const delta = jetCenter.clone().sub(closestPoint);
+      const dist = delta.length();
+      if (dist >= jetRadius) continue;
+
+      let normal;
+      if (dist < 0.001) {
+        // Inside AABB: use minimum penetration axis
+        const dMinX = Math.abs(jetCenter.x - minX);
+        const dMaxX = Math.abs(maxX - jetCenter.x);
+        const dMinY = Math.abs(jetCenter.y - minY);
+        const dMaxY = Math.abs(maxY - jetCenter.y);
+        const dMinZ = Math.abs(jetCenter.z - minZ);
+        const dMaxZ = Math.abs(maxZ - jetCenter.z);
+        const m = Math.min(dMinX, dMaxX, dMinY, dMaxY, dMinZ, dMaxZ);
+        if (m === dMinX) normal = new THREE.Vector3(-1, 0, 0);
+        else if (m === dMaxX) normal = new THREE.Vector3(1, 0, 0);
+        else if (m === dMinY) normal = new THREE.Vector3(0, -1, 0);
+        else if (m === dMaxY) normal = new THREE.Vector3(0, 1, 0);
+        else if (m === dMinZ) normal = new THREE.Vector3(0, 0, -1);
+        else normal = new THREE.Vector3(0, 0, 1);
+      } else {
+        normal = delta.clone().divideScalar(dist);
+      }
+
+      const penetration = Math.max(0, jetRadius - dist);
+      const offset = closestPoint.clone().sub(jetCenter);
+      const localHit = offset.clone().applyQuaternion(invQuat);
+      const impactAlign = Math.max(0, -worldForward.dot(normal));
+      const speedMs = vel.length();
+      const speedKmh = speedMs * 3.6;
+
+      // Per-building 0.6s cooldown: still separate geometry without repeating damage/SFX
+      if (v.hitCooldownMap.has(b.id)) {
+        v.x += normal.x * (penetration + 0.4);
+        v.y += normal.y * (penetration + 0.4);
+        v.z += normal.z * (penetration + 0.4);
+        continue;
+      }
+      v.hitCooldownMap.set(b.id, 0.6);
+
+      // ZONE 1: Wing or side scrape (|localHit.x| > 2.2 OR impactAlign < 0.50)
+      if (Math.abs(localHit.x) > 2.2 || impactAlign < 0.50) {
+        v.x += normal.x * (penetration + 1.2);
+        v.y += normal.y * (penetration + 1.2);
+        v.z += normal.z * (penetration + 1.2);
+
+        const vn = vel.dot(normal);
+        if (vn < 0) vel.addScaledVector(normal, -vn * 1.25);
+        vel.multiplyScalar(0.82);
+
+        v.vx = vel.x; v.vy = vel.y; v.vz = vel.z;
+        v.speed = Math.max(0, vel.dot(worldForward));
+        v.rollVel += Math.sign(localHit.x || 1) * 1.4;
+        v.flightRoll = THREE.MathUtils.clamp(v.flightRoll, -0.75, 0.75);
+
+        this._emitSparks(closestPoint.x, closestPoint.y, closestPoint.z, 18, 0.45);
+        this.sound?.playMetalScrape();
+        v.hp = Math.max(0, v.hp - 12);
+        if (v.hp <= 0) {
+          this._triggerJetCrash(v, closestPoint);
+          return;
+        }
+        break;
+      }
+
+      // ZONE 2: Slow frontal impact (impactAlign >= 0.50 && |localHit.x| <= 2.2 && speedKmh < 90)
+      if (speedKmh < 90) {
+        v.x += normal.x * (penetration + 1.5);
+        v.y += normal.y * (penetration + 1.5);
+        v.z += normal.z * (penetration + 1.5);
+
+        const vn = vel.dot(normal);
+        if (vn < 0) vel.addScaledVector(normal, -(1 + 0.35) * vn);
+        if (vel.length() > 12) vel.setLength(12);
+
+        v.vx = vel.x; v.vy = vel.y; v.vz = vel.z;
+        v.speed = Math.max(0, vel.dot(worldForward));
+
+        this._emitSparks(closestPoint.x, closestPoint.y, closestPoint.z, 24, 0.45);
+        this._emitSmokeBurst(closestPoint.x, closestPoint.y, closestPoint.z, 7, 0x9ca3af);
+        this.cameraShakeRequest = { amp: 0.25, dur: 0.25 };
+        this.sound?.playDullImpact();
+        v.hp = Math.max(0, v.hp - 30);
+        if (v.hp <= 0) {
+          this._triggerJetCrash(v, closestPoint);
+          return;
+        }
+        break;
+      }
+
+      // ZONE 3: High-speed frontal crash (impactAlign >= 0.50 && |localHit.x| <= 2.2 && speedKmh >= 90)
+      this._triggerJetCrash(v, closestPoint);
+      return;
+    }
+  }
+
   _updateJetFlight(v, dt, input) {
+    if (v.state === 'crashing') return;
+
     const gasIn = input.forward ? 1 : 0;
     const brakeIn = input.backward ? 1 : 0;
     const steerIn = (input.left ? 1 : 0) - (input.right ? 1 : 0);
-    const climbIn = input.jump ? 1 : 0;
+    const climbIn = (input.climb || input.jump) ? 1 : 0;
+    const descendIn = input.descend ? 1 : 0;
 
     if (gasIn > 0) {
       v.speed = Math.min(v.spec.maxSpeed, v.speed + v.spec.accel * dt);
@@ -1186,44 +1500,72 @@ export class VehicleManager {
       v.speed = Math.max(v.airborne ? 24 : -8, v.speed - v.spec.brakePower * dt);
     } else if (!v.airborne) {
       v.speed *= Math.pow(0.55, dt);
+    } else {
+      // Gentle aerodynamic cruise drag when airborne without gas
+      v.speed = Math.max(26, v.speed - 2.6 * dt);
     }
 
     const groundY = getTerrainHeight(v.x, v.z);
-    // Lift off smoothly when fast on runway + Space or high speed!
-    if (!v.airborne && v.speed > 28 && (climbIn > 0 || v.speed > 46)) {
+    // Smooth runway takeoff rotation above 25 m/s with climb, or automatic lift at 46 m/s
+    if (!v.airborne && ((v.speed > 25 && climbIn > 0) || v.speed > 46)) {
       v.airborne = true;
-      v.vy = 6.5;
+      v.vy = 6.2;
+      v.flightPitch = 0.14;
     }
 
-    const turnScale = v.airborne ? 1.15 : Math.min(1, Math.abs(v.speed) / 7);
-    v.steer += (steerIn * 0.7 - v.steer) * Math.min(1, dt * 6);
-    v.heading += v.steer * v.spec.turnRate * turnScale * dt;
+    const turnScale = v.airborne ? 1.0 : Math.min(1, Math.abs(v.speed) / 7);
+    v.steer += (steerIn * 0.72 - v.steer) * Math.min(1, dt * 6);
 
     if (v.airborne) {
-      const targetPitch = climbIn > 0 ? 0.34 : (brakeIn > 0 ? -0.22 : (v.speed < 32 ? -0.15 : 0.0));
-      v.flightPitch += (targetPitch - v.flightPitch) * Math.min(1, dt * 4.5);
-      v.flightRoll += (-v.steer * 0.72 - v.flightRoll) * Math.min(1, dt * 5.0);
+      // Pitch control via dedicated SALI / SCENDI controls (and brake gentle glide descent)
+      let targetPitch = 0.0;
+      if (climbIn > 0) targetPitch = 0.36;
+      else if (descendIn > 0) targetPitch = -0.32;
+      else if (brakeIn > 0 && v.speed < 34) targetPitch = -0.18;
+      else if (v.speed < 28) targetPitch = -0.14;
+
+      v.flightPitch += (targetPitch - v.flightPitch) * Math.min(1, dt * 4.2);
+
+      // Coordinated banking roll + impulse recovery from Zone 1 wing scrapes
+      const targetRoll = -steerIn * 0.68;
+      v.flightRoll += (targetRoll - v.flightRoll) * Math.min(1, dt * 4.6) + v.rollVel * dt;
+      v.rollVel *= Math.exp(-5.5 * dt);
+      v.flightRoll = THREE.MathUtils.clamp(v.flightRoll, -0.75, 0.75);
+
+      // Coordinated yaw coupling from banking angle + rudder
+      const yawRate = (-Math.sin(v.flightRoll) * 0.92 + v.steer * 0.68) * v.spec.turnRate;
+      v.heading += yawRate * dt;
 
       v.vy = Math.sin(v.flightPitch) * v.speed;
-      v.y = THREE.MathUtils.clamp(v.y + v.vy * dt, groundY, 260);
-      if (v.y <= groundY + 0.08 && v.flightPitch <= 0.04) {
+      const ceiling = 240; // High panoramic flight ceiling > 150m
+      v.y = THREE.MathUtils.clamp(v.y + v.vy * dt, groundY, ceiling);
+
+      if (v.y <= groundY + 0.12 && v.flightPitch <= 0.05) {
         v.airborne = false;
         v.y = groundY;
         v.vy = 0;
         v.flightPitch = 0;
         v.flightRoll = 0;
+        v.rollVel = 0;
       }
     } else {
+      v.heading += v.steer * v.spec.turnRate * turnScale * dt;
       v.flightPitch *= Math.exp(-6 * dt);
       v.flightRoll *= Math.exp(-6 * dt);
+      v.rollVel = 0;
       v.y = groundY;
     }
 
     const fx = -Math.sin(v.heading), fz = -Math.cos(v.heading);
-    v.vx = fx * v.speed;
-    v.vz = fz * v.speed;
-    v.x = THREE.MathUtils.clamp(v.x + v.vx * dt, -1240, 1240);
-    v.z = THREE.MathUtils.clamp(v.z + v.vz * dt, -1180, 1180);
+    const cosP = v.airborne ? Math.cos(v.flightPitch) : 1;
+    v.vx = fx * v.speed * cosP;
+    v.vz = fz * v.speed * cosP;
+    v.x = THREE.MathUtils.clamp(v.x + v.vx * dt, -1380, 1380);
+    v.z = THREE.MathUtils.clamp(v.z + v.vz * dt, -1320, 1320);
+
+    // Check 3-zone AABB collisions against ALL city skyscrapers & airport buildings!
+    this._resolveJetBuildingCollision(v, dt);
+    if (v.state === 'crashing') return;
 
     if (!v.airborne) {
       this._resolveVehicleWorldSolid(v);
@@ -1359,7 +1701,16 @@ export class VehicleManager {
     }
   }
 
-  _updateTrafficVehicle(v, dt, footPlayerPos, npcs) {
+  _isSpawnPointClear(x, z, ignoreVehicle, playerPos) {
+    if (playerPos && Math.hypot(x - playerPos.x, z - playerPos.z) < 28) return false;
+    for (const other of this.vehicles) {
+      if (other === ignoreVehicle || !other.lodActive) continue;
+      if (Math.hypot(x - other.x, z - other.z) < 18) return false;
+    }
+    return true;
+  }
+
+  _updateTrafficVehicle(v, dt, footPlayerPos, npcs, playerPosRef = null) {
     v.sirenOn = false;
     if (v.driverMesh) v.driverMesh.visible = true;
 
@@ -1379,7 +1730,7 @@ export class VehicleManager {
     const r = v.route;
     const isHighway = Boolean(r && r.isHighway);
 
-    // Check 3D Traffic Lights (in city) + cars & crosswalk pedestrians ahead!
+    // Check 3D Traffic Lights (in city) + cars, parked jet & crosswalk pedestrians ahead!
     const redLight = !isHighway && this.world.trafficLights && this.world.trafficLights.shouldVehicleStop(v.x, v.z, v.heading);
     const obstacle = this._hasTrafficObstacleAhead(v, footPlayerPos, npcs);
 
@@ -1391,9 +1742,11 @@ export class VehicleManager {
         this.sound?.playHorn();
       }
     } else if (r) {
-      const targetSpd = isHighway ? 27.5 : 13.0;
+      const targetSpd = isHighway ? 26.5 : 13.0;
       v.speed += (targetSpd - v.speed) * Math.min(1, dt * 2.6);
       const step = v.speed * dt;
+      const laneOff = isHighway ? 5.2 : 3.5;
+
       if (r.axis === 'x') {
         const targetH = r.dir > 0 ? -Math.PI / 2 : Math.PI / 2;
         let dh = targetH - v.heading;
@@ -1401,9 +1754,31 @@ export class VehicleManager {
         while (dh < -Math.PI) dh += Math.PI * 2;
         v.heading += dh * Math.min(1, dt * 4.5);
         v.x += r.dir * step;
-        v.z += (r.lane - v.z) * Math.min(1, dt * 2.8);
-        if (r.dir > 0 && v.x > r.max) v.x = r.min;
-        if (r.dir < 0 && v.x < r.min) v.x = r.max;
+        v.z += (r.lane - v.z) * Math.min(1, dt * 3.0);
+
+        // Continuous non-disappearing road transitions at end of avenue/viaduct!
+        if ((r.dir > 0 && v.x > r.max) || (r.dir < 0 && v.x < r.min)) {
+          const pDist = playerPosRef ? Math.hypot(v.x - playerPosRef.x, v.z - playerPosRef.z) : 999;
+          if (!isHighway) {
+            // Smooth 90° turn onto perpendicular urban avenue or clean return U-turn into right-hand lane
+            const edgeAve = r.dir > 0 ? 198 : -198;
+            const turnDir = v.z > 0 ? -1 : 1; // turn toward city center
+            r.axis = 'z';
+            r.dir = turnDir;
+            r.ave = edgeAve;
+            r.lane = edgeAve + (turnDir > 0 ? -3.5 : 3.5);
+          } else {
+            // Highway terminal: recycle out of sight (>220m & clear) OR smoothly loop onto opposite return lane!
+            const respawnX = r.dir > 0 ? r.min : r.max;
+            if (pDist > 220 && this._isSpawnPointClear(respawnX, r.lane, v, playerPosRef)) {
+              v.x = respawnX;
+            } else {
+              r.dir = -r.dir;
+              r.lane = (r.ave || 0) + (r.dir > 0 ? laneOff : -laneOff);
+              v.speed *= 0.45;
+            }
+          }
+        }
       } else {
         const targetH = r.dir > 0 ? Math.PI : 0;
         let dh = targetH - v.heading;
@@ -1411,9 +1786,28 @@ export class VehicleManager {
         while (dh < -Math.PI) dh += Math.PI * 2;
         v.heading += dh * Math.min(1, dt * 4.5);
         v.z += r.dir * step;
-        v.x += (r.lane - v.x) * Math.min(1, dt * 2.8);
-        if (r.dir > 0 && v.z > r.max) v.z = r.min;
-        if (r.dir < 0 && v.z < r.min) v.z = r.max;
+        v.x += (r.lane - v.x) * Math.min(1, dt * 3.0);
+
+        if ((r.dir > 0 && v.z > r.max) || (r.dir < 0 && v.z < r.min)) {
+          const pDist = playerPosRef ? Math.hypot(v.x - playerPosRef.x, v.z - playerPosRef.z) : 999;
+          if (!isHighway) {
+            const edgeAve = r.dir > 0 ? 198 : -198;
+            const turnDir = v.x > 0 ? -1 : 1;
+            r.axis = 'x';
+            r.dir = turnDir;
+            r.ave = edgeAve;
+            r.lane = edgeAve + (turnDir > 0 ? 3.5 : -3.5);
+          } else {
+            const respawnZ = r.dir > 0 ? r.min : r.max;
+            if (pDist > 220 && this._isSpawnPointClear(r.lane, respawnZ, v, playerPosRef)) {
+              v.z = respawnZ;
+            } else {
+              r.dir = -r.dir;
+              r.lane = (r.ave || 0) + (r.dir > 0 ? -laneOff : laneOff);
+              v.speed *= 0.45;
+            }
+          }
+        }
       }
     }
 
@@ -1428,16 +1822,57 @@ export class VehicleManager {
     const time = performance.now() * 0.008;
     this.lastImpactIntensity = 0;
 
-    // Headlight beams ONLY at night, fog, or thunderstorm — crystal-clear daytime visibility!
+    // Headlight lenses & beams ONLY at night, fog, or thunderstorm — crystal-clear daytime visibility!
     const needHeadlights = isNight || weatherState === 'NEBBIA' || weatherState === 'TEMPORALE';
+    _headlightMat.emissiveIntensity = needHeadlights ? 1.35 : 0.05;
+
+    // Dynamic Traffic Density LOD (respects Graphics Settings maxTraffic cap!)
+    const aiCivilian = [];
+    for (const v of this.vehicles) {
+      if (v.ai && v.type !== 'polizia' && v !== playerVehicle) {
+        const dSq = playerPos ? ((v.x - playerPos.x) ** 2 + (v.z - playerPos.z) ** 2) : 0;
+        aiCivilian.push({ v, dSq });
+      } else {
+        v.lodActive = v.state !== 'crashing';
+        if (v.state !== 'crashing') v.root.visible = true;
+      }
+    }
+    aiCivilian.sort((a, b) => a.dSq - b.dSq);
+    for (let i = 0; i < aiCivilian.length; i++) {
+      const active = i < this.maxTraffic;
+      aiCivilian[i].v.lodActive = active;
+      aiCivilian[i].v.root.visible = active;
+    }
 
     for (const v of this.vehicles) {
+      // Handle crashed Jet 15s respawn back on Airport apron!
+      if (v.state === 'crashing') {
+        v.respawnTimer -= dt;
+        if (v.respawnTimer <= 0) {
+          v.state = 'active';
+          v.hp = v.maxHp || 100;
+          v.x = v.homePos.x;
+          v.z = v.homePos.z;
+          v.y = getSurfaceHeight(v.homePos.x, v.homePos.z);
+          v.heading = v.homePos.heading;
+          v.speed = 0; v.vx = 0; v.vy = 0; v.vz = 0;
+          v.airborne = false; v.flightPitch = 0; v.flightRoll = 0; v.rollVel = 0;
+          v.hitCooldownMap.clear();
+          v.lodActive = true;
+          v.root.visible = true;
+          v.root.position.set(v.x, v.y, v.z);
+          v.root.rotation.set(0, v.heading, 0);
+        }
+        continue;
+      }
+      if (!v.lodActive) continue;
+
       v.hornCd = Math.max(0, v.hornCd - dt);
       v.braking = false;
       v.isDrifting = false;
       v.slipAngle = 0;
 
-      // Anchor headlight cones forward & suppress on steep uphill ramps so they never float or clip!
+      // Anchor headlight cones forward & suppress in daylight / airborne / steep uphill ramps!
       const showCones = needHeadlights && !v.airborne && (v.surfacePitch < 0.14);
       const coneLenScale = v.surfacePitch > 0.05 ? THREE.MathUtils.clamp(1.0 - (v.surfacePitch - 0.05) * 6.5, 0.35, 1.0) : 1.0;
       for (const c of v.cones) {
@@ -1578,7 +2013,7 @@ export class VehicleManager {
         if (v.type === 'polizia') {
           this._updatePoliceAI(v, dt, playerPos, playerVehicle, wantedLevel, npcs);
         } else {
-          this._updateTrafficVehicle(v, dt, playerVehicle ? null : playerPos, npcs);
+          this._updateTrafficVehicle(v, dt, playerVehicle ? null : playerPos, npcs, playerPos);
         }
       } else {
         if (v.driverMesh) v.driverMesh.visible = false;
@@ -1594,14 +2029,17 @@ export class VehicleManager {
         }
       }
 
-      // Crisp brake-light intensification without bloom blowout
-      v.taillightMat.emissiveIntensity = v.braking ? 1.55 : (needHeadlights ? 0.65 : 0.22);
+      // Crisp brake-light intensification ONLY when actively braking while moving (#39)
+      const activeBrakeLight = v.braking && Math.abs(v.speed) > 1.0;
+      v.taillightMat.emissiveIntensity = activeBrakeLight ? 1.45 : (needHeadlights ? 0.45 : 0.06);
     }
 
     this._resolveVehicleToVehicleCollisions(playerVehicle);
 
-    // 4-Wheel Surface Height, Pitch & Roll Alignment + Smooth Suspension
+    // 4-Wheel Surface Height, Pitch & Roll Alignment + Smooth Ramp Stability
     for (const v of this.vehicles) {
+      if (!v.lodActive || v.state === 'crashing') continue;
+
       if (v.spec.isAircraft && v.airborne) {
         v.root.position.set(v.x, v.y, v.z);
         v.root.rotation.order = 'YXZ';
@@ -1610,16 +2048,17 @@ export class VehicleManager {
         v.root.rotation.z = v.flightRoll;
         v.bodyGroup.position.y = 0;
         v.bodyGroup.rotation.set(0, 0, 0);
+        if (v.contactShadow) v.contactShadow.visible = false;
         continue;
       }
+      if (v.contactShadow) v.contactShadow.visible = true;
 
       const fwdX = -Math.sin(v.heading);
       const fwdZ = -Math.cos(v.heading);
       const rightX = Math.cos(v.heading);
       const rightZ = -Math.sin(v.heading);
 
-      // 4-Wheel corner height sampling (FL, FR, RL, RR) + center prevents sinking on ramps & convex hill crests!
-      const halfW = v.spec.width * 0.46;
+      const halfW = v.spec.width * 0.44;
       const halfL = v.spec.length * 0.34;
       const yFL = getSurfaceHeight(v.x + fwdX * halfL - rightX * halfW, v.z + fwdZ * halfL - rightZ * halfW);
       const yFR = getSurfaceHeight(v.x + fwdX * halfL + rightX * halfW, v.z + fwdZ * halfL + rightZ * halfW);
@@ -1629,23 +2068,26 @@ export class VehicleManager {
 
       const avgY = (yFL + yFR + yRL + yRR) * 0.25;
       const maxCornerY = Math.max(yFL, yFR, yRL, yRR);
-      const groundY = Math.max(avgY, yCenter, maxCornerY - 0.16);
+      // Clamp sudden shoulder height spikes so angled ramp entries NEVER tip sideways!
+      const clampedMax = Math.min(maxCornerY, yCenter + 0.32);
+      const groundY = Math.max(avgY, yCenter, clampedMax - 0.14);
 
-      if (v.y > groundY + 0.12 || v.vy > 0.15) {
+      if (v.y > groundY + 0.16 || v.vy > 0.2) {
         v.vy -= 19.5 * dt;
         v.y += v.vy * dt;
         if (v.y <= groundY) {
           const landSpeed = Math.abs(v.vy);
           v.y = groundY;
           v.vy = 0;
-          v.suspVel -= Math.min(2.8, landSpeed * 0.32);
-          if (v === playerVehicle && landSpeed > 5.5) {
-            this.sound?.playCrash(Math.min(0.65, landSpeed * 0.06));
+          v.suspVel -= Math.min(2.2, landSpeed * 0.24);
+          if (v === playerVehicle && landSpeed > 6.0) {
+            this.sound?.playCrash(Math.min(0.6, landSpeed * 0.055));
           }
         }
       } else {
-        // Fast smooth ground hug so wheels never clip under rising ramps or crests
-        v.y = groundY > v.y ? groundY : THREE.MathUtils.lerp(v.y, groundY, Math.min(1, 1 - Math.exp(-24 * dt)));
+        v.y = groundY > v.y
+          ? THREE.MathUtils.lerp(v.y, groundY, Math.min(1, 1 - Math.exp(-30 * dt)))
+          : THREE.MathUtils.lerp(v.y, groundY, Math.min(1, 1 - Math.exp(-20 * dt)));
         v.vy = 0;
       }
 
@@ -1653,15 +2095,15 @@ export class VehicleManager {
       const rearAvg = (yRL + yRR) * 0.5;
       const leftAvg = (yFL + yRL) * 0.5;
       const rightAvg = (yFR + yRR) * 0.5;
-      const targetSlopePitch = THREE.MathUtils.clamp(Math.atan2(frontAvg - rearAvg, 2 * halfL), -0.45, 0.45);
-      const targetSlopeRoll = THREE.MathUtils.clamp(Math.atan2(rightAvg - leftAvg, 2 * halfW), -0.42, 0.42);
-      const orientAlpha = Math.min(1, 1 - Math.exp(-12 * dt));
+      const targetSlopePitch = THREE.MathUtils.clamp(Math.atan2(frontAvg - rearAvg, 2 * halfL), -0.38, 0.38);
+      const targetSlopeRoll = THREE.MathUtils.clamp(Math.atan2(rightAvg - leftAvg, 2 * halfW), -0.26, 0.26);
+      const orientAlpha = Math.min(1, 1 - Math.exp(-10 * dt));
       v.surfacePitch += (targetSlopePitch - v.surfacePitch) * orientAlpha;
       v.surfaceRoll += (targetSlopeRoll - v.surfaceRoll) * orientAlpha;
 
-      const springForce = -v.suspOffset * v.spec.suspensionStiff - v.suspVel * 6.5;
+      const springForce = -v.suspOffset * v.spec.suspensionStiff - v.suspVel * 7.2;
       v.suspVel += springForce * dt;
-      v.suspOffset = THREE.MathUtils.clamp(v.suspOffset + v.suspVel * dt, -0.20, 0.20);
+      v.suspOffset = THREE.MathUtils.clamp(v.suspOffset + v.suspVel * dt, -0.18, 0.18);
 
       v.root.position.set(v.x, v.y, v.z);
       v.root.rotation.order = 'YXZ';
@@ -1673,7 +2115,6 @@ export class VehicleManager {
       v.bodyGroup.rotation.x = v.pitch;
       v.bodyGroup.rotation.z = v.roll;
 
-      // Exact wheel spin angular displacement (ds / wheelRadius) & crisp visible front wheel steering!
       const wheelSpinDelta = (v.speed * dt) / 0.43;
       for (const w of v.wheels) w.rotation.x -= wheelSpinDelta;
       for (const p of v.frontPivots) p.rotation.y = v.steer * 0.92;
@@ -1691,7 +2132,7 @@ export class VehicleManager {
       }
     }
 
-    // Rear Tire Drift / Brake Smoke Particles
+    // Rear Tire Drift / Brake / Impact Smoke Particles
     for (const p of this.smokePuffs) {
       if (p.ttl > 0) {
         p.ttl -= dt;
@@ -1704,9 +2145,34 @@ export class VehicleManager {
           const life = p.ttl / p.maxTtl;
           const curSize = p.size * (1.0 + (1.0 - life) * 1.45);
           p.spr.scale.set(curSize, curSize, 1);
-          p.mat.opacity = 0.32 * life;
+          p.mat.opacity = 0.36 * life;
         }
       }
+    }
+
+    // Jet Crash Explosion Fire & Dark Smoke Particles + 0.18s PointLight Flash
+    for (const ep of this.explosionParticles) {
+      if (ep.ttl > 0) {
+        ep.ttl -= dt;
+        if (ep.ttl <= 0) {
+          ep.mesh.visible = false;
+        } else {
+          ep.mesh.position.x += ep.vx * dt;
+          ep.mesh.position.y += ep.vy * dt;
+          ep.mesh.position.z += ep.vz * dt;
+          ep.vx *= Math.exp(-1.8 * dt);
+          ep.vz *= Math.exp(-1.8 * dt);
+          if (ep.kind === 'fire') ep.vy -= 4.5 * dt;
+          const life = ep.ttl / ep.maxTtl;
+          const s = ep.baseScale * (ep.kind === 'fire' ? (0.4 + life * 1.2) : (1.0 + (1.0 - life) * 1.9));
+          ep.mesh.scale.setScalar(s);
+          ep.mat.opacity = (ep.kind === 'fire' ? 0.95 : 0.78) * life;
+        }
+      }
+    }
+    if (this.explosionFlashTimer > 0 && this.explosionFlashLight) {
+      this.explosionFlashTimer -= dt;
+      this.explosionFlashLight.intensity = Math.max(0, (this.explosionFlashTimer / 0.18) * 18.0);
     }
   }
 }

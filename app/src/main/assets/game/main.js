@@ -15,6 +15,7 @@ import { MedicalController } from './medical.js';
 import { SchoolController } from './school.js';
 import { SmartphoneController } from './phone.js';
 import { UiController } from './ui.js';
+import { GraphicsSettingsManager } from './graphics_settings.js';
 
 class NuovaVitaGame {
   constructor() {
@@ -24,8 +25,18 @@ class NuovaVitaGame {
     this.autoSaveTimer = 0;
     this.fireCooldown = 0;
     this.reverseCamTimer = 0;
+    this.camTransitionTimer = 0;
+    this.arrestTimer = 0;
+    this.driftRewardTimer = 0;
+    this.driftRewardCd = 0;
+    this.overtakeRewardCd = 0;
+    this.visitedZones = new Set(['Metropoli', 'Metropoli Centro', 'Centro Nord']);
+    this.maxNpcs = 20;
+    this._crashLock = false;
+    this._activeShakeDur = 0;
+    this._activeShakeAmp = 0;
 
-    // Load initial cloud state from AndroidBridge (Firestore)
+    // Load initial save state from AndroidBridge (Room SQLite)
     this.state = this._loadInitialState();
     this.currentWeaponId = this.state.ownedWeapons[0] || 'pistol';
 
@@ -38,9 +49,13 @@ class NuovaVitaGame {
     this.weather.setWeather(this.state.weatherState || 'SERENO', true);
 
     this.world = new OpenWorld(this.scene, this.weather);
-    this.vehicles = new VehicleManager(this.scene, this.world, this.sound, (patrolCar) => {
-      this._spawnDismountedPoliceOfficers(patrolCar);
-    });
+    this.vehicles = new VehicleManager(
+      this.scene,
+      this.world,
+      this.sound,
+      (patrolCar) => this._spawnDismountedPoliceOfficers(patrolCar),
+      (jet, hitPos) => this._handleJetHighSpeedCrash(jet, hitPos)
+    );
     this.interiors = new InteriorSystem(this.scene, this.world, this.sound);
 
     this.economy = new EconomyJobsController(this);
@@ -48,11 +63,15 @@ class NuovaVitaGame {
     this.school = new SchoolController(this);
     this.phone = new SmartphoneController(this);
     this.ui = new UiController(this);
+    this.graphics = new GraphicsSettingsManager();
 
     this._initPlayerAndNpcs();
     this._initBulletTracers();
     this._restorePositionFromState();
     this._wireAndroidHooks();
+
+    // Apply persisted Graphics Settings (default: Media + Auto-Quality)
+    this.graphics.applyToGame(this);
 
     // Snap camera immediately behind player on frame 0 so we never start inside origin
     this._camTarget = new THREE.Vector3();
@@ -391,7 +410,12 @@ class NuovaVitaGame {
     this._despawnPatrolCarOfficers(patrolCar);
 
     const sides = [-1, 1];
-    const officerNames = ['Agente Volante 1', 'Agente Volante 2'];
+    const italianSurnames = ['Bianchi', 'Esposito', 'Romano', 'Gallo', 'Costa', 'Fontana', 'Rinaldi', 'Leone', 'De Luca', 'Mancini'];
+    const baseIdx = Math.floor(Math.random() * italianSurnames.length);
+    const officerNames = [
+      `Agente ${italianSurnames[baseIdx % italianSurnames.length]}`,
+      `Agente ${italianSurnames[(baseIdx + 3) % italianSurnames.length]}`
+    ];
     patrolCar.dismountedOfficers = [];
 
     sides.forEach((side, idx) => {
@@ -407,17 +431,58 @@ class NuovaVitaGame {
         hat: 0x0c4a6e,
         role: 'police',
         name: officerNames[idx],
-        jobTitle: 'Squadra Volante',
+        jobTitle: 'Polizia di Stato',
         patrolCar
       });
       officer.state = 'police_chase';
       patrolCar.dismountedOfficers.push(officer);
     });
 
-    this.sound.playBeep(880, 0.14, 0.22, 'sawtooth');
-    this.ui.showNpcDialogue(
-      'Polizia di Stato • Squadra Volante',
-      'ALT! POLIZIA! Gli agenti sono scesi dalla volante: fermati subito!'
+    const dToP = Math.hypot(patrolCar.x - this.player.x, patrolCar.z - this.player.z);
+    if (dToP <= 35) {
+      this.sound.playBeep(880, 0.14, 0.22, 'sawtooth');
+      this.ui.showPoliceRadio(`${officerNames[0]}: ALT! POLIZIA! Fermati subito!`);
+    }
+  }
+
+  // Exact Zone 3 High-Speed Jet Crash -> 1.5s Hospital Emergency Fade & Respawn (#40)
+  _handleJetHighSpeedCrash(jet, _impactPoint) {
+    if (this._crashLock) return;
+    this._crashLock = true;
+    this.playerVehicle = null;
+    this.ui.setDrivingMode(false, false);
+
+    this.ui.triggerCrashFade(
+      "Ricovero d'urgenza • Ospedale Metropoli",
+      () => {
+        this.interiors.clearInterior();
+        this.player.x = -33;
+        this.player.z = -11.5;
+        this.player.y = getTerrainHeight(-33, -11.5);
+        this.player.vy = 0;
+        this.player.speed = 0;
+        this.player.yaw = Math.PI;
+        this.cameraYaw = Math.PI;
+        this.cameraPitch = 0.22;
+        this.playerRig.root.visible = true;
+        this.playerRig.root.position.set(this.player.x, this.player.y, this.player.z);
+        this.playerRig.root.rotation.y = this.player.yaw;
+        this._snapCameraToPlayer();
+
+        this.state.health = 100;
+        this.state.wantedLevel = Math.max(0, (this.state.wantedLevel || 0) - 1);
+        const ticket = Math.min(this.state.cashEur, 150);
+        if (ticket > 0) {
+          this.state.cashEur -= ticket;
+          this.logTransaction(`-€${Math.round(ticket)} Ticket Pronto Soccorso`);
+          this.ui.showCashDelta(-ticket);
+        }
+        this.syncCloudNow();
+      },
+      () => {
+        this._crashLock = false;
+        this.ui.showToast('Dimesso da Ospedale Metropoli • Jet in riparazione in Aeroporto (15s)');
+      }
     );
   }
 
@@ -470,6 +535,15 @@ class NuovaVitaGame {
   _wireAndroidHooks() {
     window.__METROPOLI_SET_PAUSED__ = (p) => { this.paused = Boolean(p); };
     window.__METROPOLI_TRIGGER_SAVE__ = () => { this.syncCloudNow(); };
+    window.__METROPOLI_OPEN_GRAPHICS__ = () => {
+      this.paused = true;
+      this.graphics.openModal(this, () => {
+        this.paused = false;
+        if (window.AndroidBridge?.onGraphicsClosed) {
+          window.AndroidBridge.onGraphicsClosed();
+        }
+      });
+    };
     window.__METROPOLI_APPLY_STATE__ = (jsonStr) => {
       try {
         const parsed = JSON.parse(jsonStr);
@@ -478,7 +552,7 @@ class NuovaVitaGame {
         this.weather.setWeather(this.state.weatherState || 'SERENO', true);
         this.interiors.clearInterior();
         this.playerVehicle = null;
-        this.ui.setDrivingMode(false);
+        this.ui.setDrivingMode(false, false);
         this.player.x = this.state.posX || 0;
         this.player.z = this.state.posZ || 14;
         this.player.y = getTerrainHeight(this.player.x, this.player.z);
@@ -497,12 +571,14 @@ class NuovaVitaGame {
   addCash(amount) {
     this.state.cashEur = Math.max(0, this.state.cashEur + amount);
     this.logTransaction(`+€${Math.round(amount)} Contanti`);
+    this.ui?.showCashDelta(amount);
   }
 
   spendCash(amount) {
     if (this.state.cashEur < amount) return false;
     this.state.cashEur -= amount;
     this.logTransaction(`-€${Math.round(amount)} Pagamento contanti`);
+    this.ui?.showCashDelta(-amount);
     return true;
   }
 
@@ -735,13 +811,17 @@ class NuovaVitaGame {
   }
 
   handleInteract() {
-    if (this.ui.isModalOpen || this.phone.isOpen) return;
+    if (this.ui.isModalOpen || this.phone.isOpen || this._crashLock) return;
 
-    // Exit vehicle (safe spawn clear of vehicle collider & walls; require landed jet)
+    // Exit vehicle: require safe speed <= 25 km/h AND landed jet (#28, #54)
     if (this.playerVehicle) {
       const v = this.playerVehicle;
-      if (v.spec.isAircraft && v.airborne && v.altitude > 4) {
-        this.ui.showToast('Atterra prima in pista o rallenta per scendere dal Jet!');
+      if (v.spec.isAircraft && (v.airborne || (v.altitude || 0) > 2)) {
+        this.ui.showToast('Atterra completamente prima di scendere dal Jet!');
+        return;
+      }
+      if (Math.abs(v.speed) * 3.6 > 25) {
+        this.ui.showToast('Rallenta sotto i 25 km/h per scendere dal veicolo!');
         return;
       }
       this.playerVehicle = null;
@@ -754,7 +834,8 @@ class NuovaVitaGame {
       this.player.z = ez;
       this.player.y = getTerrainHeight(this.player.x, this.player.z);
       this.playerRig.root.visible = true;
-      this.ui.setDrivingMode(false);
+      this.camTransitionTimer = 0.35;
+      this.ui.setDrivingMode(false, false);
       return;
     }
 
@@ -813,14 +894,15 @@ class NuovaVitaGame {
 
     // Enter vehicle / board Coastal Jet
     const v = this.vehicles.findNearestVehicle(this.player.x, this.player.z, 5.8);
-    if (v) {
+    if (v && v.state !== 'crashing') {
       this.playerVehicle = v;
       v.ai = false;
       this.playerRig.root.visible = false;
-      this.ui.setDrivingMode(true);
+      this.camTransitionTimer = 0.35;
+      this.ui.setDrivingMode(true, Boolean(v.spec.isAircraft));
       this.ui.showToast(
         v.spec.isAircraft
-          ? `✈ Ai comandi: ${v.spec.label} (Accelera in pista + SPAZIO per decollare!)`
+          ? `✈ Ai comandi: ${v.spec.label} (GAS + ▲ SALI per decollare)`
           : `Alla guida: ${v.spec.label}`
       );
       return;
@@ -857,12 +939,15 @@ class NuovaVitaGame {
     let nx = this.player.x + dx * dt;
     let nz = this.player.z + dz * dt;
 
+    const prevX = this.player.x;
+    const prevZ = this.player.z;
+    let groundY = 0;
     if (this.interiors.isIndoors() && this.interiors.bounds) {
       // Solid interior collision against walls AND all desks/shelves/beds/sofas/NPCs
       const res = this.interiors.resolveInteriorCollision(nx, nz, 0.52);
       this.player.x = res.x;
       this.player.z = res.z;
-      const groundY = this.interiors.bounds.y;
+      groundY = this.interiors.bounds.y;
       if (inp.jump && this.player.onGround) { this.player.vy = 6.2; this.player.onGround = false; }
       this.player.vy -= 18 * dt;
       this.player.y += this.player.vy * dt;
@@ -875,7 +960,7 @@ class NuovaVitaGame {
       let px = vRes.x, pz = vRes.z;
       // ...AND solid separation against outdoor NPCs so you never clip through people!
       for (const n of this.npcs) {
-        if (n.fallen) continue;
+        if (n.fallen || !n.rig.root.visible) continue;
         const ndx = px - n.x, ndz = pz - n.z;
         const dSq = ndx * ndx + ndz * ndz;
         const minD = 0.85;
@@ -898,16 +983,23 @@ class NuovaVitaGame {
       const onSidewalk = Math.abs(this.player.x) <= 338 && Math.abs(this.player.z) <= 338 &&
         Math.abs(this.player.x - Math.round(this.player.x / 66) * 66) > 7.2 &&
         Math.abs(this.player.z - Math.round(this.player.z / 66) * 66) > 7.2;
-      const groundY = getTerrainHeight(this.player.x, this.player.z) + (onSidewalk ? 0.22 : 0);
+      groundY = getTerrainHeight(this.player.x, this.player.z) + (onSidewalk ? 0.22 : 0);
       if (inp.jump && this.player.onGround) { this.player.vy = 6.8; this.player.onGround = false; }
       this.player.vy -= 18 * dt;
       this.player.y += this.player.vy * dt;
       if (this.player.y <= groundY) { this.player.y = groundY; this.player.vy = 0; this.player.onGround = true; }
     }
 
+    // Actual planar speed eliminates foot sliding against walls or when stationary (#52)
+    const actualSpeed = dt > 0.0005 ? Math.hypot(this.player.x - prevX, this.player.z - prevZ) / dt : 0;
+    this.player.speed = actualSpeed;
+
     this.playerRig.root.position.set(this.player.x, this.player.y, this.player.z);
     this.playerRig.root.rotation.y = this.player.yaw;
-    this.playerRig.animate(dt, this.player.speed, this.ui.input.fire || this.fireCooldown > 0, false);
+    if (this.playerRig.contactShadow) {
+      this.playerRig.contactShadow.position.y = (groundY - this.player.y) / 0.91 + 0.035;
+    }
+    this.playerRig.animate(dt, actualSpeed, this.ui.input.fire || this.fireCooldown > 0, false);
   }
 
   _updateOutdoorNpcs(dt) {
@@ -919,6 +1011,22 @@ class NuovaVitaGame {
         this._despawnPatrolCarOfficers(v);
       }
     }
+
+    // Dynamic NPC Density LOD (respects Graphics Settings maxNpcs cap!)
+    const civList = [];
+    for (let i = 0; i < this.npcs.length; i++) {
+      const n = this.npcs[i];
+      if (n.role !== 'police') {
+        civList.push({ n, dSq: (n.x - this.player.x) ** 2 + (n.z - this.player.z) ** 2 });
+      }
+    }
+    civList.sort((a, b) => a.dSq - b.dSq);
+    const activeCivSet = new Set();
+    for (let i = 0; i < Math.min(this.maxNpcs || 20, civList.length); i++) {
+      activeCivSet.add(civList[i].n);
+    }
+
+    let nearestOfficerDist = Infinity;
 
     for (let i = 0; i < this.npcs.length; i++) {
       const n = this.npcs[i];
@@ -948,14 +1056,17 @@ class NuovaVitaGame {
       }
 
       const distP = Math.hypot(this.player.x - n.x, this.player.z - n.z);
+      if (n.role === 'police') nearestOfficerDist = Math.min(nearestOfficerDist, distP);
 
-      // Mobile GPU/CPU LOD: skip heavy updates for very distant pedestrians (> 125m away)
-      if (distP > 125 && n.role !== 'police') {
-        n.rig.root.visible = distP < 240;
+      // Mobile GPU/CPU LOD + Graphics Settings maxNpcs cap
+      if (n.role !== 'police' && (!activeCivSet.has(n) || distP > 125)) {
+        n.rig.root.visible = false;
         continue;
       }
       n.rig.root.visible = true;
 
+      const prevNpcX = n.x;
+      const prevNpcZ = n.z;
       let spd = 2.05;
       let aiming = false;
       let talking = false;
@@ -963,26 +1074,30 @@ class NuovaVitaGame {
       if (n.role === 'police' && this.state.wantedLevel > 0 && distP < 82) {
         n.state = 'police_chase';
         n.yaw = Math.atan2(-(this.player.x - n.x), -(this.player.z - n.z));
-        if (!n.warnedOnce && distP < 24) {
+        if (!n.warnedOnce && distP <= 35) {
           n.warnedOnce = true;
-          this.ui.showNpcDialogue(`${n.name} • ${n.jobTitle}`, 'Fermo! Polizia! Alza le mani e non scappare!');
+          this.ui.showPoliceRadio(`${n.name}: Fermo! Polizia! Resta immobile per il controllo.`);
         }
-        if (distP > 14) {
-          spd = 6.2; // Sprint pursuit on foot!
+        if (distP > 6.5) {
+          spd = 6.2; // Sprint pursuit on foot close enough for 8m arrest!
           n.x -= Math.sin(n.yaw) * spd * dt;
           n.z -= Math.cos(n.yaw) * spd * dt;
         } else {
           spd = 0;
           aiming = true;
-          n.shootCd -= dt;
-          if (n.shootCd <= 0) {
-            n.shootCd = Math.max(0.75, 1.85 - this.state.wantedLevel * 0.18);
-            this.sound.playGunshot('pistol');
-            this._spawnTracer(
-              new THREE.Vector3(n.x, getTerrainHeight(n.x, n.z) + 1.48, n.z),
-              new THREE.Vector3(this.player.x, this.player.y + 1.2, this.player.z)
-            );
-            this.damagePlayer(6 + this.state.wantedLevel * 2);
+          // Hold fire while player is standing still surrendering for arrest!
+          const surrendering = !this.playerVehicle && this.player.speed < 0.5;
+          if (!surrendering) {
+            n.shootCd -= dt;
+            if (n.shootCd <= 0) {
+              n.shootCd = Math.max(0.75, 1.85 - this.state.wantedLevel * 0.18);
+              this.sound.playGunshot('pistol');
+              this._spawnTracer(
+                new THREE.Vector3(n.x, getTerrainHeight(n.x, n.z) + 1.48, n.z),
+                new THREE.Vector3(this.player.x, this.player.y + 1.2, this.player.z)
+              );
+              this.damagePlayer(6 + this.state.wantedLevel * 2);
+            }
           }
         }
       } else if (n.state === 'talking') {
@@ -1105,7 +1220,89 @@ class NuovaVitaGame {
       const baseY = getTerrainHeight(n.x, n.z) + (onSidewalk ? 0.22 : 0);
       n.rig.root.position.set(n.x, baseY, n.z);
       n.rig.root.rotation.y = n.yaw;
-      n.rig.animate(dt, spd, aiming, false, talking);
+      const actualNpcSpd = dt > 0.0005 ? Math.hypot(n.x - prevNpcX, n.z - prevNpcZ) / dt : 0;
+      n.rig.animate(dt, actualNpcSpd, aiming, false, talking);
+    }
+
+    // 3.0s Police Arrest on foot when standing still within 8m -> Instant On-Spot Fine + Wanted 0 (#46)
+    if (this.state.wantedLevel > 0 && !this.playerVehicle && nearestOfficerDist <= 8.0 && this.player.speed < 0.5) {
+      this.arrestTimer += dt;
+      this.ui.updateArrestProgress(this.arrestTimer / 3.0);
+      if (this.arrestTimer >= 3.0) {
+        const fine = Math.min(this.state.cashEur, 120 * this.state.wantedLevel);
+        this.state.cashEur -= fine;
+        this.state.wantedLevel = 0;
+        this.arrestTimer = 0;
+        this.ui.updateArrestProgress(0);
+        if (fine > 0) {
+          this.logTransaction(`-€${Math.round(fine)} Multa Polizia sul posto`);
+          this.ui.showCashDelta(-fine);
+        }
+        for (const v of this.vehicles.vehicles) {
+          if (v.type === 'polizia') this._despawnPatrolCarOfficers(v);
+        }
+        for (const npc of this.npcs) {
+          if (npc.role === 'police') npc.warnedOnce = false;
+        }
+        this.sound.playCashRegister();
+        this.ui.showToast(`Fermato dalla Polizia! Multa sul posto €${Math.round(fine)} • Wanted azzerato`);
+        this.syncCloudNow();
+      }
+    } else {
+      this.arrestTimer = Math.max(0, this.arrestTimer - dt * 2.0);
+      this.ui.updateArrestProgress(this.arrestTimer / 3.0);
+    }
+  }
+
+  // Dynamic Open-World Cash Rewards: sustained drift (+€35), clean high-speed overtake (+€45), new district (+€120) (#33)
+  _updateDynamicRewards(dt, zoneName) {
+    this.driftRewardCd = Math.max(0, this.driftRewardCd - dt);
+    this.overtakeRewardCd = Math.max(0, this.overtakeRewardCd - dt);
+
+    if (!this.interiors.isIndoors()) {
+      const majorZones = ['Valverde', 'Pietralta', 'Aeroporto', 'Viadotto A4', 'Viadotto A1', 'Costa Sud'];
+      if (majorZones.includes(zoneName) && !this.visitedZones.has(zoneName)) {
+        this.visitedZones.add(zoneName);
+        this.addCash(120);
+        this.sound.playCashRegister();
+        this.ui.showToast(`Nuova zona scoperta: ${zoneName}! +€120`);
+      }
+    }
+
+    const pv = this.playerVehicle;
+    if (!pv || pv.spec.isAircraft) {
+      this.driftRewardTimer = 0;
+      return;
+    }
+    const kmh = Math.abs(pv.speed) * 3.6;
+
+    // 1. Sustained drift > 1.4s at > 40 km/h
+    if (pv.isDrifting && kmh > 40 && this.driftRewardCd <= 0) {
+      this.driftRewardTimer += dt;
+      if (this.driftRewardTimer >= 1.4) {
+        this.driftRewardTimer = 0;
+        this.driftRewardCd = 8.0;
+        this.addCash(35);
+        this.sound.playCashRegister();
+        this.ui.showToast('Derapata pulita! +€35');
+      }
+    } else {
+      this.driftRewardTimer = Math.max(0, this.driftRewardTimer - dt * 2.0);
+    }
+
+    // 2. Clean high-speed overtake (> 80 km/h passing AI traffic within 4.6m without impact)
+    if (kmh > 80 && this.overtakeRewardCd <= 0 && this.vehicles.lastImpactIntensity < 0.05) {
+      for (const other of this.vehicles.vehicles) {
+        if (other === pv || !other.ai || !other.lodActive || other.airborne) continue;
+        const d = Math.hypot(other.x - pv.x, other.z - pv.z);
+        if (d > 2.2 && d < 4.6 && Math.abs(other.y - pv.y) < 2.2) {
+          this.overtakeRewardCd = 6.0;
+          this.addCash(45);
+          this.sound.playCashRegister();
+          this.ui.showToast('Sorpasso ad alta velocità! +€45');
+          break;
+        }
+      }
     }
   }
 
@@ -1208,10 +1405,18 @@ class NuovaVitaGame {
       this.camera.updateProjectionMatrix();
     }
 
-    this.camera.position.lerp(this._camDesired, Math.min(1, dt * 11));
+    // Smooth 0.35s camera transition when entering/exiting vehicles (#54)
+    if (this.camTransitionTimer > 0) this.camTransitionTimer = Math.max(0, this.camTransitionTimer - dt);
+    const lerpRate = this.camTransitionTimer > 0 ? 6.5 : 11.0;
+    this.camera.position.lerp(this._camDesired, Math.min(1, dt * lerpRate));
 
-    // Subtle impact camera shake on heavy vehicle crashes
-    if (this.cameraShake > 0.005) {
+    // Timed camera shake (Zone 2 & Zone 3 Jet impacts) + general car crash shake
+    if (this._activeShakeDur > 0) {
+      this._activeShakeDur = Math.max(0, this._activeShakeDur - dt);
+      const a = this._activeShakeAmp;
+      this.camera.position.x += (Math.random() - 0.5) * a * 1.4;
+      this.camera.position.y += (Math.random() - 0.5) * a * 1.1;
+    } else if (this.cameraShake > 0.005) {
       this.camera.position.x += (Math.random() - 0.5) * this.cameraShake * 0.65;
       this.camera.position.y += (Math.random() - 0.5) * this.cameraShake * 0.45;
       this.cameraShake = Math.max(0, this.cameraShake - dt * 2.8);
@@ -1225,6 +1430,8 @@ class NuovaVitaGame {
     const dt = Math.min(0.05, this.clock.getDelta());
     if (this.paused) return;
 
+    this.graphics.tickFps(dt, this);
+
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     if (this.ui.input.fire && this.currentWeaponId === 'smg' && this.fireCooldown <= 0) {
       this.fireWeapon();
@@ -1235,7 +1442,7 @@ class NuovaVitaGame {
       this.player.x = this.playerVehicle.x;
       this.player.y = this.playerVehicle.y;
       this.player.z = this.playerVehicle.z;
-    } else if (!this.ui.isModalOpen && !this.phone.isOpen) {
+    } else if (!this.ui.isModalOpen && !this.phone.isOpen && !this._crashLock) {
       this._updatePlayerOnFoot(dt);
     }
 
@@ -1259,6 +1466,12 @@ class NuovaVitaGame {
       this.npcs
     );
 
+    if (this.vehicles.cameraShakeRequest) {
+      this._activeShakeAmp = this.vehicles.cameraShakeRequest.amp;
+      this._activeShakeDur = this.vehicles.cameraShakeRequest.dur;
+      this.vehicles.cameraShakeRequest = null;
+    }
+
     if (this.vehicles.lastImpactIntensity > 0.22) {
       this.cameraShake = Math.max(this.cameraShake, this.vehicles.lastImpactIntensity * 0.6);
       if (this.vehicles.lastImpactIntensity > 0.45) {
@@ -1280,13 +1493,15 @@ class NuovaVitaGame {
       }
     }
 
-    // Procedural Web Audio update (5-speed RPM engine + tire screech + balanced distance-attenuated sirens)
+    // Procedural Web Audio update (Jet turbine vs 5-speed RPM engine + tire screech + balanced sirens)
     const isIndoors = this.interiors.isIndoors();
-    const isUiOpen = this.ui.isModalOpen || this.phone.isOpen;
+    const isUiOpen = this.ui.isModalOpen || this.phone.isOpen || this.graphics.isOpen;
     const inHosp = isIndoors && (this.interiors.activeBuilding.type === 'hospital' || this.interiors.activeBuilding.type === 'er');
     const sirenInfo = this.vehicles.getNearestActiveSirenInfo(this.player.x, this.player.z, this.playerVehicle, this.state.wantedLevel);
     this.sound.update(dt, {
       inVehicle: Boolean(this.playerVehicle),
+      isAircraft: Boolean(this.playerVehicle && this.playerVehicle.spec.isAircraft),
+      isAirborne: Boolean(this.playerVehicle && this.playerVehicle.airborne),
       speedKmh: this.playerVehicle ? Math.abs(this.playerVehicle.speed) * 3.6 : 0,
       engineRpm: this.playerVehicle ? this.playerVehicle.rpm : 0.2,
       gear: this.playerVehicle ? this.playerVehicle.gear : 1,
@@ -1302,13 +1517,14 @@ class NuovaVitaGame {
       isUiOpen
     });
 
-    // HUD & Minimap
+    // HUD & Minimap + Dynamic Cash Rewards
     const zone = this.interiors.isIndoors()
       ? `${this.interiors.activeBuilding.name}${this.interiors.activeBuilding.type === 'tower' ? ` (${this.interiors.activeFloor === 30 ? 'T' : 'P' + this.interiors.activeFloor})` : ''}`
       : getZoneName(this.player.x, this.player.z);
+    this._updateDynamicRewards(dt, zone);
     this.ui.updateHud(parts, this.weather.weather, zone, this.getContextPrompt());
 
-    // Periodic cloud auto-save every 35s
+    // Periodic local auto-save every 35s
     this.autoSaveTimer += dt;
     if (this.autoSaveTimer >= 35) {
       this.autoSaveTimer = 0;

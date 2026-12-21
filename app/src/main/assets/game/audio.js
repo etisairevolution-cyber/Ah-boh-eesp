@@ -19,6 +19,10 @@ export class SoundEngine {
     this.sirenFilter = null;
     this.sirenGain = null;
     this.sirenPhase = 0;
+    this.jetNoiseFilter = null;
+    this.jetNoiseGain = null;
+    this.jetWhineOsc = null;
+    this.jetWhineGain = null;
     this.ecgTimer = 0;
     this.crashCd = 0;
   }
@@ -141,10 +145,36 @@ export class SoundEngine {
     this.sirenFilter.connect(this.sirenGain);
     this.sirenGain.connect(this.master);
     this.sirenOsc.start();
+
+    // 5. Dual-layer Jet Turbine loop (bandpass air roar 350-1800 Hz + high-pitch turbine whine 600-1400 Hz)
+    const jetNode = this.ctx.createBufferSource();
+    jetNode.buffer = noiseBuf;
+    jetNode.loop = true;
+    this.jetNoiseFilter = this.ctx.createBiquadFilter();
+    this.jetNoiseFilter.type = 'bandpass';
+    this.jetNoiseFilter.frequency.value = 520;
+    this.jetNoiseFilter.Q.value = 1.15;
+    this.jetNoiseGain = this.ctx.createGain();
+    this.jetNoiseGain.gain.value = 0.0;
+    jetNode.connect(this.jetNoiseFilter);
+    this.jetNoiseFilter.connect(this.jetNoiseGain);
+    this.jetNoiseGain.connect(this.master);
+    jetNode.start();
+
+    this.jetWhineOsc = this.ctx.createOscillator();
+    this.jetWhineOsc.type = 'sine';
+    this.jetWhineOsc.frequency.value = 680;
+    this.jetWhineGain = this.ctx.createGain();
+    this.jetWhineGain.gain.value = 0.0;
+    this.jetWhineOsc.connect(this.jetWhineGain);
+    this.jetWhineGain.connect(this.master);
+    this.jetWhineOsc.start();
   }
 
   update(dt, {
     inVehicle = false,
+    isAircraft = false,
+    isAirborne = false,
     speedKmh = 0,
     engineRpm = 0.2,
     gear = 1,
@@ -163,8 +193,29 @@ export class SoundEngine {
     const now = this.ctx.currentTime;
     this.crashCd = Math.max(0, this.crashCd - dt);
 
-    // 1. Multi-harmonic RPM + Gear-linked engine (clear and present over siren!)
-    if (inVehicle && !isUiOpen) {
+    // 1. Dual profile: Jet Turbine (when flying/taxiing aircraft) vs Multi-harmonic 5-speed piston engine
+    if (inVehicle && isAircraft && !isUiOpen) {
+      const rpmNorm = Math.max(0.18, Math.min(1.0, engineRpm));
+      // Silence car piston engine & airborne tire screech
+      this.engineGain.gain.setTargetAtTime(0.0, now, 0.08);
+      if (this.tireScreechGain) this.tireScreechGain.gain.setTargetAtTime(0.0, now, 0.06);
+
+      const jetFreq = 350 + rpmNorm * 1450;
+      const whineFreq = 600 + rpmNorm * 800;
+      if (this.jetNoiseFilter && this.jetNoiseGain) {
+        this.jetNoiseFilter.frequency.setTargetAtTime(jetFreq, now, 0.09);
+        this.jetNoiseGain.gain.setTargetAtTime(0.12 + rpmNorm * 0.14 + (throttle > 0 ? 0.04 : 0), now, 0.1);
+      }
+      if (this.jetWhineOsc && this.jetWhineGain) {
+        this.jetWhineOsc.frequency.setTargetAtTime(whineFreq, now, 0.08);
+        this.jetWhineGain.gain.setTargetAtTime(0.032 + rpmNorm * 0.044, now, 0.1);
+      }
+      const airVol = isAirborne ? Math.min(0.09, Math.abs(speedKmh) * 0.00038) : Math.max(0, Math.min(0.05, (Math.abs(speedKmh) - 30) * 0.0004));
+      this.roadNoiseGain.gain.setTargetAtTime(airVol, now, 0.15);
+    } else if (inVehicle && !isUiOpen) {
+      if (this.jetNoiseGain) this.jetNoiseGain.gain.setTargetAtTime(0.0, now, 0.09);
+      if (this.jetWhineGain) this.jetWhineGain.gain.setTargetAtTime(0.0, now, 0.09);
+
       const rpmNorm = Math.max(0.14, Math.min(1.0, engineRpm));
       const gearNum = gear === 'R' ? 1 : Math.max(1, Math.min(5, Number(gear) || 1));
       const fundFreq = 42 + rpmNorm * 95 + (gearNum - 1) * 4;
@@ -197,6 +248,8 @@ export class SoundEngine {
       this.engineGain.gain.setTargetAtTime(0.0, now, 0.12);
       this.roadNoiseGain.gain.setTargetAtTime(0.0, now, 0.12);
       if (this.tireScreechGain) this.tireScreechGain.gain.setTargetAtTime(0.0, now, 0.08);
+      if (this.jetNoiseGain) this.jetNoiseGain.gain.setTargetAtTime(0.0, now, 0.12);
+      if (this.jetWhineGain) this.jetWhineGain.gain.setTargetAtTime(0.0, now, 0.12);
     }
 
     // 2. Rain ambience (muted/soft indoors)
@@ -401,5 +454,84 @@ export class SoundEngine {
     f.connect(g);
     g.connect(this.master);
     src.start(now);
+  }
+
+  // Zone 1 Jet Wing/Side Scrape: metallic bandpass 1600 Hz, 220 ms
+  playMetalScrape() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const dur = 0.22;
+    const buf = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (d.length * 0.55));
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = 1600;
+    f.Q.value = 3.2;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.32, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(this.master);
+    src.start(now);
+  }
+
+  // Zone 2 Jet Slow Frontal Impact: dull thud 90 Hz, 180 ms
+  playDullImpact() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const dur = 0.18;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(90, now);
+    osc.frequency.exponentialRampToValueAtTime(38, now + dur);
+    g.gain.setValueAtTime(0.45, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+
+  // Zone 3 Jet Crash Explosion: lowpass 420 Hz noise with 0.9 s decay + sub thump
+  playExplosion() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const dur = 0.9;
+    const buf = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (d.length * 0.34));
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = 420;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.72, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(this.master);
+    src.start(now);
+
+    const sub = this.ctx.createOscillator();
+    const sg = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(75, now);
+    sub.frequency.exponentialRampToValueAtTime(22, now + 0.45);
+    sg.gain.setValueAtTime(0.55, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    sub.connect(sg);
+    sg.connect(this.master);
+    sub.start(now);
+    sub.stop(now + 0.5);
   }
 }

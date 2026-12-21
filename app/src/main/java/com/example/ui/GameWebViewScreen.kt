@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -80,7 +81,8 @@ private const val GAME_ENTRY_URL = "https://$LOCAL_ORIGIN_HOST/assets/game/index
 private class MetropoliJsBridge(
     private val getInitialSaveJson: () -> String,
     private val onSaveState: (String) -> Unit,
-    private val onRequestPause: () -> Unit
+    private val onRequestPause: () -> Unit,
+    private val onGraphicsClosedCb: () -> Unit
 ) {
     @JavascriptInterface
     fun getInitialStateJson(): String = getInitialSaveJson()
@@ -96,6 +98,11 @@ private class MetropoliJsBridge(
     @JavascriptInterface
     fun openPauseMenu() {
         onRequestPause()
+    }
+
+    @JavascriptInterface
+    fun onGraphicsClosed() {
+        onGraphicsClosedCb()
     }
 }
 
@@ -145,6 +152,7 @@ fun GameHostScreen(
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
     var showPauseOverlay by remember { mutableStateOf(false) }
+    var graphicsModalOpen by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webReady by remember { mutableStateOf(false) }
     var showSaveBadge by remember { mutableStateOf(false) }
@@ -166,6 +174,14 @@ fun GameHostScreen(
     }
 
     BackHandler(enabled = true) {
+        if (graphicsModalOpen) {
+            graphicsModalOpen = false
+            webViewRef?.evaluateJavascript(
+                "window.__GAME__ && window.__GAME__.graphics && window.__GAME__.graphics.closeModal();",
+                null
+            )
+            return@BackHandler
+        }
         showPauseOverlay = !showPauseOverlay
         webViewRef?.evaluateJavascript(
             "window.__METROPOLI_SET_PAUSED__ && window.__METROPOLI_SET_PAUSED__(${showPauseOverlay});",
@@ -173,10 +189,11 @@ fun GameHostScreen(
         )
     }
 
-    LaunchedEffect(showPauseOverlay, webReady) {
+    LaunchedEffect(showPauseOverlay, graphicsModalOpen, webReady) {
         if (webReady) {
+            val shouldPause = showPauseOverlay || graphicsModalOpen
             webViewRef?.evaluateJavascript(
-                "window.__METROPOLI_SET_PAUSED__ && window.__METROPOLI_SET_PAUSED__(${showPauseOverlay});",
+                "window.__METROPOLI_SET_PAUSED__ && window.__METROPOLI_SET_PAUSED__($shouldPause);",
                 null
             )
         }
@@ -197,7 +214,8 @@ fun GameHostScreen(
         MetropoliJsBridge(
             getInitialSaveJson = { viewModel.activeSaveJson.value },
             onSaveState = { json -> viewModel.saveFromBridgeJson(json) },
-            onRequestPause = { showPauseOverlay = true }
+            onRequestPause = { showPauseOverlay = true },
+            onGraphicsClosedCb = { graphicsModalOpen = false }
         )
     }
 
@@ -266,7 +284,7 @@ fun GameHostScreen(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(top = 6.dp, end = 8.dp),
+                .padding(top = 12.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -432,6 +450,25 @@ fun GameHostScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text(stringResource(R.string.action_save_local))
                             }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                graphicsModalOpen = true
+                                showPauseOverlay = false
+                                webViewRef?.evaluateJavascript(
+                                    "window.__METROPOLI_OPEN_GRAPHICS__ && window.__METROPOLI_OPEN_GRAPHICS__();",
+                                    null
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("graphics_settings_button")
+                        ) {
+                            Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.action_graphics_settings))
                         }
 
                         Row(

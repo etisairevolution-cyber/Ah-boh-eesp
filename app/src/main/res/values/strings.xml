@@ -24,4 +24,5 @@
     <string name="action_save_local">Salva Ora</string>
     <string name="action_new_game">Nuova Partita</string>
     <string name="action_main_menu">Menu Principale</string>
+    <string name="action_graphics_settings">Impostazioni Grafica</string>
 </resources>

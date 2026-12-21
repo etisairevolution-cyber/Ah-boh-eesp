@@ -67,6 +67,7 @@ export class WeatherCalendarSystem {
     this.lightningCooldown = 6;
     this.isNight = false;
     this.isDark = false;
+    this.viewDistanceCap = 450;
 
     this.roadMaterials = [];
     this.nightLights = [];
@@ -455,7 +456,8 @@ export class WeatherCalendarSystem {
       this.scene.background.copy(horCol);
     }
     this.scene.fog.color.copy(horCol);
-    this.scene.fog.density = isIndoors ? 0.00025 : blendedFogDensity;
+    const distFog = 1.05 / Math.max(240, this.viewDistanceCap || 450);
+    this.scene.fog.density = isIndoors ? 0.00025 : Math.max(blendedFogDensity, distFog * 0.55);
 
     // Sun / Moon shadows follow player
     const lightDirY = sunY > 0.05 ? sunY : Math.max(0.28, -sunY);

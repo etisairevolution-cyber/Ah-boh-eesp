@@ -16,8 +16,8 @@ function makeRunwayTexture() {
     ctx.fillRect(Math.random() * 1024, Math.random() * 256, 2, 2);
   }
 
-  // Side edge solid white stripes
-  ctx.fillStyle = '#e2e8f0';
+  // Side edge solid matte white stripes (zero daytime bloom #42)
+  ctx.fillStyle = '#cfd4dc';
   ctx.fillRect(0, 10, 1024, 7);
   ctx.fillRect(0, 239, 1024, 7);
 
@@ -161,61 +161,41 @@ export function buildHighPolyAirlinerMesh(liveryHex = 0x0284c7, scale = 1.0) {
   return root;
 }
 
-// Builds the 3D Ocean Coastline, Beach, Seawall Promenade, and Large Coastal International Airport
-export function buildCoastAndAirport(world, scene, weather, addBuildingFn, registerBoxFn, registerCircleFn) {
+// Builds the Airport Seawall, Fenced Coastal International Airport, Animated Access Gates & AI Airliners
+export function buildCoastAndAirport(world, scene, weather, addBuildingFn, registerBoxFn, registerCircleFn, registerBuildingAABBFn) {
   const animState = {
     oceanMesh: null,
     radarDish: null,
-    airliners: []
+    airliners: [],
+    airportGates: []
   };
 
-  // 1. 3D Mediterranean Ocean (South Coast, z: 650..1350)
-  const oceanGeo = new THREE.PlaneGeometry(2600, 740, 48, 24);
-  oceanGeo.rotateX(-Math.PI / 2);
-  const oceanMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0b6fa4,
-    roughness: 0.16,
-    metalness: 0.25,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.12,
-    transparent: true,
-    opacity: 0.92
-  });
-  const ocean = new THREE.Mesh(oceanGeo, oceanMat);
-  ocean.position.set(0, -1.65, 1010);
-  ocean.receiveShadow = true;
-  scene.add(ocean);
-  animState.oceanMesh = ocean;
-
-  // Sandy coastline beach & seawall promenade
-  const sandMat = new THREE.MeshStandardMaterial({ color: 0xd9c293, roughness: 0.94, metalness: 0.02 });
-  const beach = new THREE.Mesh(new THREE.PlaneGeometry(2400, 76), sandMat);
-  beach.rotation.x = -Math.PI / 2;
-  beach.rotation.x += 0.032; // Gentle slope into the sea
-  beach.position.set(0, -0.8, 668);
-  beach.receiveShadow = true;
-  scene.add(beach);
-
-  // Concrete coastal seawall along airport & waterfront promenade
-  const seawallMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.72, metalness: 0.12 });
-  const seawall = new THREE.Mesh(new THREE.BoxGeometry(920, 2.2, 4.5), seawallMat);
-  seawall.position.set(-40, 0.2, 636);
+  // Concrete coastal seawall along airport waterfront promenade
+  const seawallMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.78, metalness: 0.08 });
+  const seawall = new THREE.Mesh(new THREE.BoxGeometry(620, 2.2, 4.5), seawallMat);
+  seawall.position.set(-45, 0.15, 636);
   seawall.receiveShadow = true;
   scene.add(seawall);
-  registerBoxFn(-500, 420, 633.5, 638.5, 'seawall');
+  registerBoxFn(-355, 265, 633.5, 638.5, 'seawall');
 
   // 2. Airport Apron, Runway & Parallel Taxiway
-  const tarmacMat = new THREE.MeshStandardMaterial({ color: 0x262d38, roughness: 0.85, metalness: 0.06 });
+  const tarmacMat = new THREE.MeshStandardMaterial({ color: 0x262d38, roughness: 0.90, metalness: 0.04 });
   weather.registerRoadMaterial(tarmacMat);
 
-  const apron = new THREE.Mesh(new THREE.PlaneGeometry(580, 195), tarmacMat);
+  const apron = new THREE.Mesh(new THREE.PlaneGeometry(548, 186), tarmacMat);
   apron.rotation.x = -Math.PI / 2;
-  apron.position.set(-30, 0.035, 535);
+  apron.position.set(-45, 0.035, 540);
   apron.receiveShadow = true;
   scene.add(apron);
 
-  // Long illuminated Coastal Runway (440m x 38m)
-  const runwayMat = new THREE.MeshStandardMaterial({ map: makeRunwayTexture(), roughness: 0.82, metalness: 0.05 });
+  // Long illuminated Coastal Runway (440m x 38m, matte paint roughness 0.92 #42)
+  const runwayMat = new THREE.MeshStandardMaterial({
+    map: makeRunwayTexture(),
+    roughness: 0.92,
+    metalness: 0.02,
+    emissive: 0x000000,
+    emissiveIntensity: 0
+  });
   weather.registerRoadMaterial(runwayMat);
   const runway = new THREE.Mesh(new THREE.PlaneGeometry(440, 38), runwayMat);
   runway.rotation.x = -Math.PI / 2;
@@ -236,11 +216,14 @@ export function buildCoastAndAirport(world, scene, weather, addBuildingFn, regis
     scene.add(conn);
   }
 
-  // Runway edge & approach lights (InstancedMesh, glowing brightly at dusk/night)
-  const rwBulbGeo = new THREE.SphereGeometry(0.32, 8, 6);
-  const rwWhiteMat = new THREE.MeshStandardMaterial({ color: 0xfef9c3, emissive: 0xfde047, emissiveIntensity: 1.35 });
-  const rwGreenMat = new THREE.MeshStandardMaterial({ color: 0x86efac, emissive: 0x22c55e, emissiveIntensity: 1.5 });
-  const rwBlueMat = new THREE.MeshStandardMaterial({ color: 0x7dd3fc, emissive: 0x0ea5e9, emissiveIntensity: 1.4 });
+  // Runway edge & approach lights (night-modulated so they never bloom harshly in daylight!)
+  const rwBulbGeo = new THREE.SphereGeometry(0.30, 8, 6);
+  const rwWhiteMat = new THREE.MeshStandardMaterial({ color: 0xfff8d6, emissive: 0xfde047, emissiveIntensity: 0.0 });
+  const rwGreenMat = new THREE.MeshStandardMaterial({ color: 0x86efac, emissive: 0x22c55e, emissiveIntensity: 0.0 });
+  const rwBlueMat = new THREE.MeshStandardMaterial({ color: 0x7dd3fc, emissive: 0x0ea5e9, emissiveIntensity: 0.0 });
+  weather.registerNightEmissive(rwWhiteMat, 1.35);
+  weather.registerNightEmissive(rwGreenMat, 1.45);
+  weather.registerNightEmissive(rwBlueMat, 1.35);
   const dummy = new THREE.Object3D();
 
   const edgePts = [];
@@ -355,6 +338,14 @@ export function buildCoastAndAirport(world, scene, weather, addBuildingFn, regis
   towerGrp.position.set(towerX, 0, towerZ);
   scene.add(towerGrp);
   registerCircleFn(towerX, towerZ, 5.8, 'building');
+  if (registerBuildingAABBFn) {
+    registerBuildingAABBFn({
+      id: 'airport_atc_tower',
+      minX: towerX - 7.5, maxX: towerX + 7.5,
+      minY: 0, maxY: 47,
+      minZ: towerZ - 7.5, maxZ: towerZ + 7.5
+    });
+  }
 
   // 5. Twin Arched Airport Hangars (High-Poly curved roofs)
   const hangarMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.55, roughness: 0.42 });
@@ -378,46 +369,118 @@ export function buildCoastAndAirport(world, scene, weather, addBuildingFn, regis
     hg.position.set(hx, 0, hz);
     scene.add(hg);
     registerBoxFn(hx - 20, hx + 20, hz - 17.8, hz + 17.5, 'building');
+    if (registerBuildingAABBFn) {
+      registerBuildingAABBFn({
+        id: `airport_hangar_${hx}`,
+        minX: hx - 20, maxX: hx + 20,
+        minY: 0, maxY: 21,
+        minZ: hz - 17.8, maxZ: hz + 17.5
+      });
+    }
   }
 
-  // 6. Coastal Palm Trees along Beachfront Promenade
-  const palmPts = [];
-  for (let px = -390; px <= 330; px += 28) {
-    if (Math.abs(px + 66) < 22) continue;
-    palmPts.push({ x: px, z: 646 });
-  }
-  const palmTrunkGeo = new THREE.CylinderGeometry(0.24, 0.42, 8.2, 8);
-  const palmTrunkMat = new THREE.MeshStandardMaterial({ color: 0x7c5838, roughness: 0.92 });
-  const palmLeafGeo = new THREE.ConeGeometry(3.2, 2.2, 7);
-  const palmLeafMat = new THREE.MeshStandardMaterial({ color: 0x2e7d32, roughness: 0.78 });
-  const pTrunks = new THREE.InstancedMesh(palmTrunkGeo, palmTrunkMat, palmPts.length);
-  const pCrowns = new THREE.InstancedMesh(palmLeafGeo, palmLeafMat, palmPts.length);
-  palmPts.forEach((p, i) => {
-    dummy.position.set(p.x, 3.8, p.z);
-    dummy.rotation.set(0.06, i * 0.8, 0.04);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    pTrunks.setMatrixAt(i, dummy.matrix);
-    dummy.position.set(p.x, 8.2, p.z);
-    dummy.scale.set(1.25, 0.85, 1.25);
-    dummy.updateMatrix();
-    pCrowns.setMatrixAt(i, dummy.matrix);
-    registerCircleFn(p.x, p.z, 0.55, 'tree');
+  // 6. Airport Perimeter Metallic Security Fence + 2 Animated Lifting Barrier Access Gates (#43)
+  const fencePostMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.72, roughness: 0.35 });
+  const fenceMeshMat = new THREE.MeshStandardMaterial({
+    color: 0x94a3b8,
+    metalness: 0.6,
+    roughness: 0.45,
+    transparent: true,
+    opacity: 0.58,
+    side: THREE.DoubleSide
   });
-  pTrunks.instanceMatrix.needsUpdate = true;
-  pCrowns.instanceMatrix.needsUpdate = true;
-  scene.add(pTrunks, pCrowns);
+  const addFenceRun = (x1, z1, x2, z2) => {
+    const len = Math.hypot(x2 - x1, z2 - z1);
+    if (len < 1) return;
+    const midX = (x1 + x2) * 0.5;
+    const midZ = (z1 + z2) * 0.5;
+    const ang = Math.atan2(x2 - x1, z2 - z1);
+    const grp = new THREE.Group();
+    const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 2.8), fenceMeshMat);
+    panel.scale.set(len * 10, 1, 1);
+    panel.rotation.y = Math.PI / 2;
+    panel.position.y = 1.45;
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, len), fencePostMat);
+    topRail.position.y = 2.85;
+    const midRail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.08, len), fencePostMat);
+    midRail.position.y = 1.45;
+    grp.add(panel, topRail, midRail);
 
-  // 7. Parked Gate Airliner + Animated Takeoff/Landing Airliner over the Sea
+    const postCount = Math.max(2, Math.floor(len / 12) + 1);
+    for (let i = 0; i < postCount; i++) {
+      const t = i / (postCount - 1) - 0.5;
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 3.0, 6), fencePostMat);
+      post.position.set(0, 1.5, t * len);
+      grp.add(post);
+    }
+    grp.position.set(midX, 0, midZ);
+    grp.rotation.y = ang;
+    scene.add(grp);
+
+    const minX = Math.min(x1, x2) - 0.45;
+    const maxX = Math.max(x1, x2) + 0.45;
+    const minZ = Math.min(z1, z2) - 0.45;
+    const maxZ = Math.max(z1, z2) + 0.45;
+    registerBoxFn(minX, maxX, minZ, maxZ, 'fence');
+  };
+
+  // North perimeter with 2 wide access gates: Gate 1 (x = -66, width 26m -> -79..-53) & Gate 2 (x = 120, width 22m -> 109..131)
+  addFenceRun(-318, 446, -80, 446);
+  addFenceRun(-52, 446, 108, 446);
+  addFenceRun(132, 446, 228, 446);
+  // West & East perimeter sides down to seawall
+  addFenceRun(-318, 446, -318, 634);
+  addFenceRun(228, 446, 228, 634);
+
+  // Build 2 visible Guardhouses + Lifting Red/White Barrier Gates
+  const boothMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.65 });
+  const barrierRedMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.4 });
+  const barrierWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
+  for (const gateCfg of [
+    { x: -66, z: 446, halfGap: 13.5, label: 'VARCO TERMINAL' },
+    { x: 120, z: 446, halfGap: 11.0, label: 'VARCO HANGAR EST' }
+  ]) {
+    const booth = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.0, 2.8), boothMat);
+    booth.position.set(gateCfg.x - gateCfg.halfGap - 1.8, 1.5, gateCfg.z);
+    scene.add(booth);
+    registerBoxFn(gateCfg.x - gateCfg.halfGap - 3.5, gateCfg.x - gateCfg.halfGap - 0.1, gateCfg.z - 1.5, gateCfg.z + 1.5, 'building');
+
+    const pivot = new THREE.Group();
+    pivot.position.set(gateCfg.x - gateCfg.halfGap + 0.5, 1.25, gateCfg.z);
+    const armLen = gateCfg.halfGap * 1.82;
+    const armSegs = 6;
+    for (let s = 0; s < armSegs; s++) {
+      const seg = new THREE.Mesh(
+        new THREE.BoxGeometry(armLen / armSegs, 0.18, 0.14),
+        s % 2 === 0 ? barrierRedMat : barrierWhiteMat
+      );
+      seg.position.x = (s + 0.5) * (armLen / armSegs);
+      pivot.add(seg);
+    }
+    scene.add(pivot);
+    animState.airportGates.push({ x: gateCfg.x, z: gateCfg.z, pivot, openAmt: 0 });
+  }
+
+  // 7. Parked Gate Airliner + Animated Commercial Airliner with Full Runway Roll & High Coastal Circuit (#36, #49, #51)
   const parkedJet = buildHighPolyAirlinerMesh(0x0284c7, 0.95);
   parkedJet.position.set(-40, 0.05, 514);
   parkedJet.rotation.y = Math.PI / 2;
   scene.add(parkedJet);
   registerBoxFn(-52, -28, 502, 526, 'aircraft');
 
-  const flyingJet = buildHighPolyAirlinerMesh(0xe11d48, 0.95);
+  const flyingJet = buildHighPolyAirlinerMesh(0xe11d48, 0.92);
+  flyingJet.position.set(-245, 0.1, 598);
   scene.add(flyingJet);
-  animState.airliners.push({ mesh: flyingJet, phase: 0 });
+  animState.airliners.push({
+    mesh: flyingJet,
+    state: 'hold_threshold', // hold_threshold | takeoff_roll | rotate_climb | coastal_circuit | final_approach | landing_roll
+    timer: 2.5,
+    x: -245,
+    y: 0.1,
+    z: 598,
+    speed: 0,
+    circuitT: 0
+  });
 
   return animState;
 }
@@ -507,11 +570,30 @@ export function buildHighMountainViaducts(scene, weather, getBridgeElevFn, getGr
   };
 
   // --- 1. EAST CABLE-STAYED MOUNTAIN VIADUCT (x: 345..825, peak y = 28m across twin-mountain canyon!) ---
-  buildElevatedDeck(true, 345, 825, 30);
+  buildElevatedDeck(true, 345, 825, 34);
 
-  // Solid continuous side guardrail colliders along East bridge
-  registerBoxFn(345, 825, -13.2, -11.6, 'guardrail');
-  registerBoxFn(345, 825, 11.6, 13.2, 'guardrail');
+  // Smooth canalized approach plaza & flared entry walls at East A4 junction (x = 330..354, #25, #50)
+  const plazaA4 = new THREE.Mesh(new THREE.PlaneGeometry(24, 28), roadMat);
+  plazaA4.rotation.x = -Math.PI / 2;
+  plazaA4.position.set(341, 0.045, 0);
+  plazaA4.receiveShadow = true;
+  scene.add(plazaA4);
+  for (let s = -9; s <= 9; s += 3) {
+    const chev = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 0.9), edgeLineMat);
+    chev.rotation.x = -Math.PI / 2;
+    chev.position.set(338, 0.068, s);
+    scene.add(chev);
+  }
+  for (const side of [-1, 1]) {
+    const flare = new THREE.Mesh(new THREE.BoxGeometry(10.5, 1.05, 0.7), concreteMat);
+    flare.position.set(342, 0.52, side * 13.0);
+    flare.rotation.y = side * 0.16;
+    scene.add(flare);
+  }
+
+  // Smooth guardrail colliders inset past flared entry so angled ramp approaches glide smoothly (#25)
+  registerBoxFn(354, 818, -13.6, -12.0, 'guardrail');
+  registerBoxFn(354, 818, 12.0, 13.6, 'guardrail');
 
   // Deep canyon river sparkling far below the East bridge (y = -11m)
   const river = new THREE.Mesh(
@@ -584,10 +666,29 @@ export function buildHighMountainViaducts(scene, weather, getBridgeElevFn, getGr
   }
 
   // --- 2. NORTH SCENIC ARCH VIADUCT (z: -345..-775, peak y = 22m across northern mountain pass!) ---
-  buildElevatedDeck(false, -345, -775, 26);
+  buildElevatedDeck(false, -345, -775, 30);
 
-  registerBoxFn(-13.2, -11.6, -775, -345, 'guardrail');
-  registerBoxFn(11.6, 13.2, -775, -345, 'guardrail');
+  // Smooth canalized approach plaza & flared entry walls at North A1 junction (z = -330..-354, #25, #50)
+  const plazaA1 = new THREE.Mesh(new THREE.PlaneGeometry(28, 24), roadMat);
+  plazaA1.rotation.x = -Math.PI / 2;
+  plazaA1.position.set(0, 0.045, -341);
+  plazaA1.receiveShadow = true;
+  scene.add(plazaA1);
+  for (let s = -9; s <= 9; s += 3) {
+    const chev = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 2.8), edgeLineMat);
+    chev.rotation.x = -Math.PI / 2;
+    chev.position.set(s, 0.068, -338);
+    scene.add(chev);
+  }
+  for (const side of [-1, 1]) {
+    const flare = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.05, 10.5), concreteMat);
+    flare.position.set(side * 13.0, 0.52, -342);
+    flare.rotation.y = -side * 0.16;
+    scene.add(flare);
+  }
+
+  registerBoxFn(-13.6, -12.0, -768, -354, 'guardrail');
+  registerBoxFn(12.0, 13.6, -768, -354, 'guardrail');
 
   // Monumental twin parabolic concrete arches + vertical spandrel columns
   for (const ax of [-9.5, 9.5]) {

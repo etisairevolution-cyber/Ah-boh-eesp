@@ -58,11 +58,11 @@
       position: fixed; inset: 0; pointer-events: none; z-index: 20;
     }
     .hud-top-left {
-      position: absolute; top: max(12px, env(safe-area-inset-top)); left: max(10px, env(safe-area-inset-left)); display: flex; gap: 8px; align-items: flex-start;
+      position: absolute; top: max(22px, calc(env(safe-area-inset-top) + 12px)); left: max(10px, env(safe-area-inset-left)); display: flex; gap: 8px; align-items: flex-start;
     }
     .minimap-wrap {
       width: 102px; height: 102px; border-radius: 14px; overflow: hidden;
-      border: 2px solid rgba(56, 189, 248, 0.55); background: rgba(8, 12, 20, 0.9);
+      border: 2px solid rgba(56, 189, 248, 0.55); background: #0d3b52;
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); position: relative; flex-shrink: 0;
     }
     #minimap-canvas { width: 100%; height: 100%; display: block; }
@@ -94,26 +94,47 @@
     #armor-fill { background: linear-gradient(90deg, #0284c7, #38bdf8); }
     .stats-row {
       display: flex; align-items: center; justify-content: space-between; gap: 6px;
-      font-size: 11px; font-weight: 700;
+      font-size: 11px; font-weight: 700; position: relative;
     }
     .money-txt { color: var(--success); font-family: ui-monospace, monospace; }
     .rep-txt { color: var(--primary); font-family: ui-monospace, monospace; }
+    #cash-delta {
+      position: absolute; left: 0; top: 17px; font-family: ui-monospace, monospace;
+      font-size: 12px; font-weight: 900; padding: 2px 7px; border-radius: 8px;
+      background: rgba(11, 15, 23, 0.92); opacity: 0; transform: translateY(4px);
+      transition: opacity 0.25s ease, transform 0.25s ease; pointer-events: none; z-index: 30;
+    }
+    #cash-delta.show { opacity: 1; transform: translateY(0); }
+    #cash-delta.pos { color: #4ade80; border: 1px solid rgba(74, 222, 128, 0.55); }
+    #cash-delta.neg { color: #f87171; border: 1px solid rgba(248, 113, 113, 0.55); }
     .wanted-row { display: flex; align-items: center; justify-content: space-between; font-size: 11px; }
     #wanted-stars { letter-spacing: 1.5px; color: #facc15; text-shadow: 0 0 8px rgba(250, 204, 21, 0.7); }
     #weapon-label { font-size: 10px; color: var(--muted); font-family: ui-monospace, monospace; }
 
-    /* Center-top job / GPS / notification banners safely clear of left HUD & right Salvato/Pause badges */
+    /* Center-top job / GPS / police radio / arrest / notification banners safely clear of bars */
     .hud-top-center {
-      position: absolute; top: max(12px, env(safe-area-inset-top)); left: 332px; right: 148px;
+      position: absolute; top: max(22px, calc(env(safe-area-inset-top) + 12px)); left: 332px; right: 148px;
       display: flex; flex-direction: column; align-items: center; gap: 5px;
     }
-    #gps-banner, #mission-banner {
+    #gps-banner, #mission-banner, #police-radio-bar {
       display: none; max-width: 100%; padding: 4px 11px; border-radius: 99px; font-size: 11px; font-weight: 700;
       background: var(--surface); border: 1px solid rgba(56, 189, 248, 0.45);
       color: var(--accent); backdrop-filter: blur(8px);
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
     #mission-banner { border-color: rgba(245, 158, 11, 0.6); color: var(--primary); }
+    #police-radio-bar {
+      border-color: rgba(239, 68, 68, 0.7); color: #fecaca;
+      background: rgba(127, 29, 29, 0.88);
+    }
+    #arrest-bar-wrap {
+      display: none; width: min(260px, 90%); padding: 5px 10px; border-radius: 10px;
+      background: rgba(15, 23, 42, 0.92); border: 1.5px solid #ef4444;
+      flex-direction: column; gap: 4px;
+    }
+    #arrest-bar-label { font-size: 10px; font-weight: 800; color: #fca5a5; text-align: center; }
+    #arrest-bar-track { width: 100%; height: 6px; border-radius: 99px; background: rgba(255,255,255,0.14); overflow: hidden; }
+    #arrest-bar-fill { width: 0%; height: 100%; background: linear-gradient(90deg, #f59e0b, #ef4444); transition: width 0.08s linear; }
     #toast-box {
       max-width: 100%; padding: 6px 12px; border-radius: 11px; font-size: 11px; font-weight: 600;
       background: rgba(15, 23, 42, 0.94); border: 1px solid var(--primary);
@@ -121,6 +142,17 @@
       transition: opacity 0.25s ease, transform 0.25s ease; text-align: center;
     }
     #toast-box.show { opacity: 1; transform: translateY(0); }
+
+    /* Optional FPS counter badge top-right below pause button */
+    #fps-badge {
+      position: absolute; top: max(74px, calc(env(safe-area-inset-top) + 64px)); right: max(12px, env(safe-area-inset-right));
+      padding: 3px 8px; border-radius: 8px; font-family: ui-monospace, monospace;
+      font-size: 11px; font-weight: 800; color: #4ade80;
+      background: rgba(11, 15, 23, 0.82); border: 1px solid rgba(148, 163, 184, 0.35);
+      pointer-events: none; z-index: 25;
+    }
+    .hidden { display: none !important; }
+    body.is-touch .kb-hint { display: none !important; }
 
     /* Interactive NPC Dialogue Speech Card */
     #npc-dialogue-box {
@@ -150,17 +182,20 @@
       border: 1px solid var(--primary); color: var(--primary); font-size: 13px; font-weight: 900;
     }
 
-    /* Crosshair */
+    .speedo-hp {
+      padding: 2px 6px; border-radius: 7px; font-size: 11px; font-weight: 900;
+      background: rgba(239, 68, 68, 0.24); border: 1px solid #ef4444; color: #fca5a5;
+    }
+
+    /* Subtle Centered 7px Crosshair (visible ONLY on foot with weapon equipped) */
     #crosshair {
-      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
-      width: 18px; height: 18px; pointer-events: none; opacity: 0.72;
+      display: none; position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: 7px; height: 7px; border-radius: 50%;
+      background: rgba(248, 250, 252, 0.72);
+      border: 1.5px solid rgba(15, 23, 42, 0.85);
+      box-shadow: 0 0 4px rgba(0, 0, 0, 0.7);
+      pointer-events: none; z-index: 22;
     }
-    #crosshair::before, #crosshair::after {
-      content: ''; position: absolute; background: rgba(248, 250, 252, 0.9);
-      box-shadow: 0 0 4px rgba(0, 0, 0, 0.8);
-    }
-    #crosshair::before { left: 8px; top: 2px; width: 2px; height: 14px; }
-    #crosshair::after { top: 8px; left: 2px; height: 2px; width: 14px; }
 
     /* Contextual [E] Prompt */
     #interact-prompt {
@@ -218,18 +253,18 @@
     .touch-btn.danger { border-color: rgba(239, 68, 68, 0.75); color: #fca5a5; }
     .touch-btn.success { border-color: rgba(34, 197, 94, 0.75); color: #86efac; }
 
-    /* On-Foot Discrete D-Pad (NO joystick) */
+    /* Compact On-Foot Discrete 4-Way D-Pad (CORRI moved to right cluster beside SALTA!) */
     #dpad-foot {
       position: absolute; bottom: 16px; left: 16px;
-      display: grid; grid-template-columns: 52px 52px 52px; grid-template-rows: 52px 52px 52px; gap: 5px;
+      display: grid; grid-template-columns: 48px 48px 48px; grid-template-rows: 48px 48px 48px; gap: 4px;
     }
+    #dpad-foot .touch-btn { min-width: 48px; min-height: 48px; font-size: 16px; }
     #dpad-foot .up { grid-column: 2; grid-row: 1; }
     #dpad-foot .left { grid-column: 1; grid-row: 2; }
-    #dpad-foot .sprint { grid-column: 2; grid-row: 2; font-size: 10px; }
     #dpad-foot .right { grid-column: 3; grid-row: 2; }
     #dpad-foot .down { grid-column: 2; grid-row: 3; }
 
-    /* In-Car Steering Arrows (large ergonomic touch targets) */
+    /* In-Car & Aircraft Steering Arrows */
     #steer-car {
       display: none; position: absolute; bottom: 16px; left: 16px;
       gap: 12px; align-items: center;
@@ -243,9 +278,47 @@
     }
     .action-row { display: flex; gap: 7px; align-items: center; }
     .mini-btn { min-width: 48px; min-height: 48px; font-size: 11px; padding: 0 8px; }
-    .wide-btn { min-width: 66px; min-height: 52px; font-size: 12px; padding: 0 10px; }
-    #car-pedals { display: none; gap: 8px; align-items: flex-end; }
-    #car-pedals .pedal { width: 66px; height: 68px; font-size: 11px; }
+    .wide-btn { min-width: 62px; min-height: 50px; font-size: 12px; padding: 0 10px; }
+    #car-pedals, #aircraft-pedals { display: none; gap: 7px; align-items: flex-end; }
+    #car-pedals .pedal, #aircraft-pedals .pedal { width: 64px; height: 64px; font-size: 11px; }
+    #aircraft-pedals .pitch-col { display: flex; flex-direction: column; gap: 6px; }
+    #aircraft-pedals .pitch-btn { min-width: 64px; min-height: 48px; font-size: 11px; }
+
+    /* Graphics Settings Modal & Hospital Crash Fade Overlay */
+    .modal-overlay {
+      position: fixed; inset: 0; background: rgba(5, 8, 15, 0.78); backdrop-filter: blur(6px);
+      display: flex; align-items: center; justify-content: center; padding: 14px;
+    }
+    .hud-btn {
+      background: rgba(30, 41, 59, 0.9); color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; font-weight: 700; cursor: pointer;
+    }
+    .hud-btn.primary { background: var(--primary); color: #1b1200; border-color: var(--primary); }
+    .gfx-chip {
+      flex: 1; min-height: 42px; border-radius: 10px; border: 1px solid var(--border);
+      background: rgba(30, 41, 59, 0.85); color: var(--muted); font-weight: 800; font-size: 12px; cursor: pointer;
+    }
+    .gfx-chip.active { background: var(--primary); color: #1b1200; border-color: var(--primary); }
+    .gfx-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 7px 0; border-bottom: 1px solid rgba(148, 163, 184, 0.14); font-size: 13px; color: var(--text);
+    }
+    .gfx-select {
+      background: #0b1220; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 6px 10px; font-size: 12px; min-height: 36px;
+    }
+    .gfx-toggle { width: 22px; height: 22px; accent-color: var(--primary); cursor: pointer; }
+
+    #crash-fade-overlay {
+      position: fixed; inset: 0; z-index: 95; background: #000000;
+      display: flex; align-items: center; justify-content: center;
+      opacity: 0; pointer-events: none; transition: opacity 0.4s ease;
+    }
+    #crash-fade-overlay.active { opacity: 1; pointer-events: auto; }
+    #crash-fade-text {
+      color: #f8fafc; font-size: 19px; font-weight: 800; letter-spacing: 0.4px;
+      text-align: center; padding: 0 24px; text-shadow: 0 2px 14px rgba(239, 68, 68, 0.5);
+    }
 
     /* Smartphone Overlay */
     #phone-overlay {
@@ -362,6 +435,7 @@
         </div>
         <div class="stats-row">
           <span id="cash-text" class="money-txt">€850</span>
+          <span id="cash-delta"></span>
           <span id="bank-text" class="mono" style="font-size:11px;color:#38bdf8">Banca €2.500</span>
           <span id="rep-text" class="rep-txt">REP 10</span>
         </div>
@@ -375,9 +449,15 @@
     <div class="hud-top-center">
       <div id="gps-banner"></div>
       <div id="mission-banner"></div>
+      <div id="police-radio-bar"></div>
+      <div id="arrest-bar-wrap">
+        <div id="arrest-bar-label">FERMO DI POLIZIA...</div>
+        <div id="arrest-bar-track"><div id="arrest-bar-fill"></div></div>
+      </div>
       <div id="toast-box"></div>
     </div>
 
+    <div id="fps-badge" class="hidden">60 FPS</div>
     <div id="crosshair"></div>
     <div id="npc-dialogue-box">
       <div class="npc-speaker" id="npc-speaker"></div>
@@ -385,23 +465,22 @@
     </div>
 
     <button id="interact-prompt" type="button">
-      <span class="key-cap">E</span>
+      <span class="key-cap kb-hint">E</span>
       <span id="interact-label">Interagisci</span>
     </button>
   </div>
 
   <!-- Non-Joystick Tactile Touch Controls -->
   <div id="touch-controls">
-    <!-- On-Foot Discrete 4-Way D-Pad -->
+    <!-- Compact On-Foot Discrete 4-Way D-Pad -->
     <div id="dpad-foot">
       <button class="touch-btn up" data-key="KeyW">▲</button>
       <button class="touch-btn left" data-key="KeyA">◄</button>
-      <button class="touch-btn sprint accent" id="btn-sprint-toggle">CORRI</button>
       <button class="touch-btn right" data-key="KeyD">►</button>
       <button class="touch-btn down" data-key="KeyS">▼</button>
     </div>
 
-    <!-- In-Car Steering Arrows -->
+    <!-- In-Car & Aircraft Steering Arrows -->
     <div id="steer-car">
       <button class="touch-btn accent" data-key="KeyA">◄</button>
       <button class="touch-btn accent" data-key="KeyD">►</button>
@@ -417,9 +496,10 @@
         <button class="touch-btn mini-btn" data-weapon="2">3</button>
       </div>
       <div class="action-row" id="foot-actions">
-        <button class="touch-btn mini-btn" id="btn-reload">R</button>
+        <button class="touch-btn mini-btn" id="btn-reload"><span class="kb-hint">[R] </span>↻</button>
+        <button class="touch-btn mini-btn accent" id="btn-sprint-toggle">CORRI</button>
         <button class="touch-btn wide-btn" data-key="Space">SALTA</button>
-        <button class="touch-btn wide-btn primary" id="btn-interact">[E] USA</button>
+        <button class="touch-btn wide-btn primary" id="btn-interact"><span class="kb-hint">[E] </span>USA</button>
         <button class="touch-btn wide-btn danger" id="btn-fire">SPARA</button>
       </div>
       <div class="action-row" id="car-pedals">
@@ -429,7 +509,21 @@
         <button class="touch-btn pedal" data-key="KeyS">FRENO</button>
         <button class="touch-btn pedal success" data-key="KeyW">GAS</button>
       </div>
+      <div class="action-row" id="aircraft-pedals">
+        <button class="touch-btn mini-btn primary" id="btn-jet-exit">ESCI</button>
+        <div class="pitch-col">
+          <button class="touch-btn pitch-btn accent" data-key="Climb">▲ SALI</button>
+          <button class="touch-btn pitch-btn" data-key="Descend">▼ SCENDI</button>
+        </div>
+        <button class="touch-btn pedal" data-key="KeyS">FRENO</button>
+        <button class="touch-btn pedal success" data-key="KeyW">GAS</button>
+      </div>
     </div>
+  </div>
+
+  <!-- Hospital Emergency Fade Overlay (Jet High-Speed Crash) -->
+  <div id="crash-fade-overlay">
+    <div id="crash-fade-text">Ricovero d'urgenza • Ospedale Metropoli</div>
   </div>
 
   <!-- Smartphone Overlay -->
@@ -440,7 +534,7 @@
           <strong style="color:#f59e0b">MetroPhone OS</strong>
           <span id="phone-clock" class="mono" style="margin-left:10px;font-size:12px;color:#38bdf8">01/01/2023 13:24</span>
         </div>
-        <button class="close-btn" id="btn-close-phone">Chiudi [TAB]</button>
+        <button class="close-btn" id="btn-close-phone">Chiudi<span class="kb-hint"> [TAB]</span></button>
       </div>
       <div class="phone-tabs" id="phone-tabs"></div>
       <div class="phone-body" id="phone-body"></div>
