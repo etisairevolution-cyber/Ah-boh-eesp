@@ -1,81 +1,238 @@
 import * as THREE from 'three';
 import { getTerrainHeight, getTerrainNormal } from './world.js';
 
-// Vehicle specs: sculpted ExtrudeGeometry profiles + MeshPhysicalMaterial clearcoat
+// High-Poly Vehicle & Aircraft specifications with realistic physical parameters
 const VEHICLE_SPECS = {
   berlina: {
     label: 'Berlina Italiana',
-    width: 1.95, length: 4.5, maxSpeed: 34, accel: 16, color: 0x1d4ed8,
-    profile: [[-2.2, 0.35], [-2.1, 0.92], [-1.25, 1.02], [-0.75, 1.52], [0.75, 1.52], [1.35, 1.0], [2.2, 0.92], [2.25, 0.35]]
+    width: 1.98, length: 4.55, maxSpeed: 37, accel: 15.8, brakePower: 29,
+    mass: 1420, grip: 8.6, turnRate: 2.05, suspensionStiff: 18, camH: 2.45, camDist: 7.9,
+    color: 0x1d4ed8,
+    profile: [[-2.22, 0.34], [-2.12, 0.9], [-1.32, 1.02], [-0.72, 1.5], [0.76, 1.5], [1.38, 1.02], [2.2, 0.92], [2.26, 0.34]]
   },
   sportiva: {
     label: 'GT Sportiva V8',
-    width: 2.08, length: 4.65, maxSpeed: 50, accel: 24, color: 0xdc2626,
-    profile: [[-2.3, 0.28], [-2.25, 0.78], [-1.15, 0.9], [-0.45, 1.28], [0.75, 1.26], [1.45, 0.86], [2.3, 0.72], [2.32, 0.28]]
+    width: 2.1, length: 4.68, maxSpeed: 54, accel: 24.0, brakePower: 37,
+    mass: 1280, grip: 10.4, turnRate: 2.25, suspensionStiff: 24, camH: 2.25, camDist: 7.7,
+    color: 0xdc2626, hasSpoiler: true,
+    profile: [[-2.32, 0.28], [-2.26, 0.76], [-1.18, 0.9], [-0.46, 1.28], [0.78, 1.26], [1.46, 0.86], [2.3, 0.72], [2.34, 0.28]]
   },
   suv: {
     label: 'SUV Urbano',
-    width: 2.12, length: 4.7, maxSpeed: 32, accel: 15, color: 0x0f172a,
-    profile: [[-2.3, 0.45], [-2.25, 1.08], [-1.35, 1.16], [-0.85, 1.88], [1.55, 1.88], [2.15, 1.12], [2.3, 1.04], [2.32, 0.45]]
+    width: 2.14, length: 4.75, maxSpeed: 35, accel: 14.5, brakePower: 26,
+    mass: 2150, grip: 7.9, turnRate: 1.85, suspensionStiff: 14, camH: 3.05, camDist: 8.7,
+    color: 0x0f172a, hasRoofRails: true,
+    profile: [[-2.32, 0.44], [-2.26, 1.08], [-1.36, 1.18], [-0.84, 1.88], [1.58, 1.88], [2.16, 1.12], [2.32, 1.04], [2.34, 0.44]]
   },
   fuoristrada: {
     label: 'Fuoristrada 4x4',
-    width: 2.15, length: 4.5, maxSpeed: 33, accel: 17, color: 0x3f6212,
-    profile: [[-2.2, 0.56], [-2.15, 1.22], [-1.1, 1.26], [-0.75, 1.98], [1.65, 1.98], [2.15, 1.22], [2.22, 0.56]]
+    width: 2.16, length: 4.55, maxSpeed: 35, accel: 16.2, brakePower: 25,
+    mass: 2350, grip: 9.2, turnRate: 1.9, suspensionStiff: 13, camH: 3.12, camDist: 8.7,
+    color: 0x3f6212, hasRoofRails: true,
+    profile: [[-2.22, 0.55], [-2.16, 1.22], [-1.12, 1.26], [-0.76, 1.98], [1.66, 1.98], [2.16, 1.22], [2.24, 0.55]]
   },
   polizia: {
     label: 'Volante Polizia',
-    width: 2.0, length: 4.6, maxSpeed: 46, accel: 22, color: 0x0284c7, emergency: 'police',
-    profile: [[-2.25, 0.35], [-2.15, 0.95], [-1.25, 1.05], [-0.72, 1.56], [0.8, 1.56], [1.4, 1.02], [2.25, 0.94], [2.28, 0.35]]
+    width: 2.02, length: 4.65, maxSpeed: 46, accel: 20.5, brakePower: 34,
+    mass: 1680, grip: 9.6, turnRate: 2.05, suspensionStiff: 20, camH: 2.55, camDist: 8.1,
+    color: 0x0284c7, emergency: 'police',
+    profile: [[-2.28, 0.34], [-2.18, 0.94], [-1.28, 1.05], [-0.72, 1.56], [0.82, 1.56], [1.42, 1.02], [2.26, 0.94], [2.3, 0.34]]
   },
   ambulanza: {
     label: 'Ambulanza 118',
-    width: 2.25, length: 5.4, maxSpeed: 36, accel: 15, color: 0xf8fafc, emergency: 'ambulance',
-    profile: [[-2.65, 0.42], [-2.6, 1.12], [-1.7, 1.2], [-1.25, 2.25], [2.6, 2.25], [2.68, 0.42]]
+    width: 2.26, length: 5.45, maxSpeed: 36, accel: 14.0, brakePower: 23,
+    mass: 2850, grip: 7.4, turnRate: 1.65, suspensionStiff: 13, camH: 3.35, camDist: 9.4,
+    color: 0xf8fafc, emergency: 'ambulance',
+    profile: [[-2.68, 0.42], [-2.62, 1.12], [-1.72, 1.2], [-1.26, 2.26], [2.62, 2.26], [2.7, 0.42]]
   },
   camion_rifiuti: {
-    label: 'Camion Rifiuti AMA',
-    width: 2.45, length: 6.4, maxSpeed: 26, accel: 11, color: 0x65a30d, isGarbageTruck: true,
-    profile: [[-3.1, 0.52], [-3.05, 1.85], [-1.75, 2.45], [-1.4, 2.45], [-1.35, 1.2], [3.05, 2.65], [3.15, 0.52]]
+    label: 'Camion Logistica',
+    width: 2.46, length: 6.45, maxSpeed: 28, accel: 11.0, brakePower: 19,
+    mass: 5600, grip: 6.7, turnRate: 1.4, suspensionStiff: 11, camH: 3.9, camDist: 10.8,
+    color: 0x65a30d, isGarbageTruck: true,
+    profile: [[-3.12, 0.52], [-3.06, 1.86], [-1.76, 2.46], [-1.42, 2.46], [-1.36, 1.2], [3.06, 2.66], [3.16, 0.52]]
+  },
+  jet: {
+    label: 'Jet Privato Coastal',
+    width: 3.6, length: 11.5, maxSpeed: 76, accel: 26.0, brakePower: 28,
+    mass: 4800, grip: 8.0, turnRate: 1.45, suspensionStiff: 20, camH: 4.4, camDist: 15.5,
+    color: 0xf8fafc, isAircraft: true,
+    profile: [[-2.0, 0.5], [2.0, 0.5], [2.0, 1.5], [-2.0, 1.5]]
   }
 };
 
-// Shared wheel geometries/materials
-const _tireGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.32, 16);
+// High-Poly shared wheel geometries (20-segment smooth tires, 5-spoke alloys, red brake calipers!)
+const _tireGeo = new THREE.CylinderGeometry(0.43, 0.43, 0.34, 20);
 _tireGeo.rotateZ(Math.PI / 2);
-const _rimGeo = new THREE.CylinderGeometry(0.25, 0.25, 0.34, 10);
+const _rimGeo = new THREE.CylinderGeometry(0.27, 0.27, 0.35, 16);
 _rimGeo.rotateZ(Math.PI / 2);
-const _spokeGeo = new THREE.BoxGeometry(0.36, 0.42, 0.06);
-const _tireMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
-const _rimMat = new THREE.MeshStandardMaterial({ color: 0xdbeafe, metalness: 0.88, roughness: 0.18 });
-const _glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0f172a, metalness: 0.2, roughness: 0.05, clearcoat: 1.0, transparent: true, opacity: 0.84 });
-const _bumperMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.45, roughness: 0.5 });
-const _headlightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff3c4, emissiveIntensity: 2.8 });
-const _taillightMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff1e1e, emissiveIntensity: 2.2 });
-const _coneGeo = new THREE.ConeGeometry(1.9, 10, 12, 1, true);
-_coneGeo.rotateX(-Math.PI / 2);
-const _coneMat = new THREE.MeshBasicMaterial({ color: 0xfff4d2, transparent: true, opacity: 0.11, side: THREE.DoubleSide, depthWrite: false });
+const _hubGeo = new THREE.CylinderGeometry(0.09, 0.09, 0.38, 10);
+_hubGeo.rotateZ(Math.PI / 2);
+const _spokeGeo = new THREE.BoxGeometry(0.36, 0.48, 0.055);
+const _caliperGeo = new THREE.BoxGeometry(0.28, 0.16, 0.12);
 
-function createSculptedWheel() {
+const _tireMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
+const _rimMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.9, roughness: 0.16 });
+const _caliperMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, metalness: 0.4, roughness: 0.3 });
+const _glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0f172a, metalness: 0.22, roughness: 0.06, clearcoat: 1.0, transparent: true, opacity: 0.58 });
+const _bumperMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.48, roughness: 0.45 });
+const _chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.92, roughness: 0.14 });
+const _headlightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff3c4, emissiveIntensity: 2.2 });
+const _coneGeo = new THREE.ConeGeometry(1.75, 9.5, 14, 1, true);
+_coneGeo.rotateX(-Math.PI / 2);
+const _coneMat = new THREE.MeshBasicMaterial({ color: 0xfff4d2, transparent: true, opacity: 0.065, side: THREE.DoubleSide, depthWrite: false });
+
+function createHighPolyWheel() {
   const wg = new THREE.Group();
   wg.add(new THREE.Mesh(_tireGeo, _tireMat));
   wg.add(new THREE.Mesh(_rimGeo, _rimMat));
-  const s1 = new THREE.Mesh(_spokeGeo, _rimMat);
-  const s2 = new THREE.Mesh(_spokeGeo, _rimMat);
-  s2.rotation.x = Math.PI / 3;
-  const s3 = new THREE.Mesh(_spokeGeo, _rimMat);
-  s3.rotation.x = -Math.PI / 3;
-  wg.add(s1, s2, s3);
+  wg.add(new THREE.Mesh(_hubGeo, _bumperMat));
+  for (let i = 0; i < 5; i++) {
+    const sp = new THREE.Mesh(_spokeGeo, _rimMat);
+    sp.rotation.x = (i * Math.PI) / 5;
+    wg.add(sp);
+  }
+  const cal = new THREE.Mesh(_caliperGeo, _caliperMat);
+  cal.position.set(0, 0.12, 0.16);
+  wg.add(cal);
   return wg;
 }
 
+// High-Poly seated driver silhouette visible inside vehicle cabin
+function createSeatedDriverMesh(isPolice = false) {
+  const g = new THREE.Group();
+  const shirtMat = new THREE.MeshStandardMaterial({ color: isPolice ? 0x0369a1 : 0x334155, roughness: 0.55 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.62 });
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.16, 0.48, 12), shirtMat);
+  torso.position.set(0, 0.25, 0);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.145, 14, 12), skinMat);
+  head.position.set(0, 0.62, 0);
+  g.add(torso, head);
+  if (isPolice) {
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.155, 0.09, 12), new THREE.MeshStandardMaterial({ color: 0x0c4a6e, roughness: 0.45 }));
+    cap.position.set(0, 0.74, 0);
+    g.add(cap);
+  } else {
+    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), new THREE.MeshStandardMaterial({ color: 0x1e1b18, roughness: 0.8 }));
+    hair.position.set(0, 0.64, 0);
+    g.add(hair);
+  }
+  return g;
+}
+
+// High-Poly Flyable Private Coastal Jet Mesh
+function buildHighPolyPrivateJetMesh() {
+  const spec = VEHICLE_SPECS.jet;
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+
+  const whiteMat = new THREE.MeshPhysicalMaterial({ color: 0xf8fafc, metalness: 0.3, roughness: 0.18, clearcoat: 1.0 });
+  const stripeMat = new THREE.MeshPhysicalMaterial({ color: 0x0284c7, metalness: 0.45, roughness: 0.22, clearcoat: 1.0 });
+  const canopyMat = new THREE.MeshPhysicalMaterial({ color: 0x0f172a, metalness: 0.25, roughness: 0.06, clearcoat: 1.0, transparent: true, opacity: 0.75 });
+  const glowMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 2.2 });
+
+  // Sleek cylindrical fuselage along -Z forward
+  const fuse = new THREE.Mesh(new THREE.CylinderGeometry(0.88, 0.88, 9.2, 22), whiteMat);
+  fuse.rotation.x = Math.PI / 2;
+  fuse.position.y = 1.45;
+  fuse.castShadow = true;
+  bodyGroup.add(fuse);
+
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.88, 3.2, 22), whiteMat);
+  nose.rotation.x = -Math.PI / 2;
+  nose.position.set(0, 1.45, -6.2);
+  bodyGroup.add(nose);
+
+  const tailCone = new THREE.Mesh(new THREE.ConeGeometry(0.88, 3.0, 20), stripeMat);
+  tailCone.rotation.x = Math.PI / 2;
+  tailCone.position.set(0, 1.52, 6.1);
+  bodyGroup.add(tailCone);
+
+  const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.84, 18, 14), canopyMat);
+  canopy.scale.set(0.95, 0.72, 2.2);
+  canopy.position.set(0, 1.9, -3.5);
+  bodyGroup.add(canopy);
+
+  // Swept delta wings + upturned winglets
+  const wingShape = new THREE.Shape();
+  wingShape.moveTo(0, -1.6);
+  wingShape.lineTo(0, 2.2);
+  wingShape.lineTo(6.4, 3.2);
+  wingShape.lineTo(6.4, 1.6);
+  wingShape.closePath();
+  const wingGeo = new THREE.ExtrudeGeometry(wingShape, { depth: 0.22, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.05, bevelSegments: 2 });
+  wingGeo.rotateX(Math.PI / 2);
+
+  const wingR = new THREE.Mesh(wingGeo, whiteMat);
+  wingR.position.set(0.6, 1.22, 0);
+  wingR.castShadow = true;
+  bodyGroup.add(wingR);
+
+  const wingL = wingR.clone();
+  wingL.scale.x = -1;
+  wingL.position.set(-0.6, 1.22, 0);
+  bodyGroup.add(wingL);
+
+  for (const sx of [-7.0, 7.0]) {
+    const wl = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.05, 1.3), stripeMat);
+    wl.position.set(sx, 1.65, 2.35);
+    wl.rotation.z = sx > 0 ? -0.22 : 0.22;
+    bodyGroup.add(wl);
+  }
+
+  // Twin rear fuselage-mounted turbofan engines
+  for (const sx of [-1.35, 1.35]) {
+    const eng = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.36, 2.5, 18), stripeMat);
+    eng.rotation.x = Math.PI / 2;
+    eng.position.set(sx, 1.85, 3.6);
+    const burn = new THREE.Mesh(new THREE.CircleGeometry(0.3, 14), glowMat);
+    burn.position.set(sx, 1.85, 4.86);
+    bodyGroup.add(eng, burn);
+  }
+
+  // Swept T-tail vertical & horizontal stabilizers
+  const vFin = new THREE.Mesh(new THREE.BoxGeometry(0.2, 2.8, 2.2), stripeMat);
+  vFin.position.set(0, 3.0, 5.2);
+  vFin.rotation.x = -0.3;
+  const hStab = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.16, 1.15), whiteMat);
+  hStab.position.set(0, 4.25, 5.65);
+  bodyGroup.add(vFin, hStab);
+
+  // Tricycle landing gear wheels
+  const wheels = [];
+  const frontPivots = [];
+  const gearPos = [[0, 0.42, -4.2, true], [-1.55, 0.42, 1.2, false], [1.55, 0.42, 1.2, false]];
+  for (const [gx, gy, gz, isFront] of gearPos) {
+    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.9, 8), _chromeMat);
+    strut.position.set(gx, 0.85, gz);
+    bodyGroup.add(strut);
+    const piv = new THREE.Group();
+    piv.position.set(gx, gy, gz);
+    const wMesh = createHighPolyWheel();
+    wMesh.scale.setScalar(0.75);
+    piv.add(wMesh);
+    root.add(piv);
+    wheels.push(wMesh);
+    if (isFront) frontPivots.push(piv);
+  }
+
+  const taillightMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff2222, emissiveIntensity: 1.5 });
+  const driverMesh = createSeatedDriverMesh(false);
+  driverMesh.position.set(0, 1.35, -3.3);
+  bodyGroup.add(driverMesh);
+
+  return { root, bodyGroup, wheels, frontPivots, cones: [], strobes: null, taillightMat, driverMesh, spec };
+}
+
 export function buildSculptedVehicleMesh(type, overrideColor = null) {
+  if (type === 'jet') return buildHighPolyPrivateJetMesh();
+
   const spec = VEHICLE_SPECS[type] || VEHICLE_SPECS.berlina;
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
 
-  // Sculpted chassis via ExtrudeGeometry along vehicle side profile
   const shape = new THREE.Shape();
   shape.moveTo(spec.profile[0][0], spec.profile[0][1]);
   for (let i = 1; i < spec.profile.length; i++) {
@@ -83,23 +240,23 @@ export function buildSculptedVehicleMesh(type, overrideColor = null) {
   }
   shape.closePath();
 
+  // High-Poly smooth bevelled extrusion (4 bevel segments!)
   const extrudeGeo = new THREE.ExtrudeGeometry(shape, {
-    depth: spec.width - 0.16,
+    depth: spec.width - 0.18,
     bevelEnabled: true,
-    bevelThickness: 0.12,
-    bevelSize: 0.1,
-    bevelSegments: 2
+    bevelThickness: 0.14,
+    bevelSize: 0.11,
+    bevelSegments: 4
   });
   extrudeGeo.center();
-  // Rotate so length aligns with -Z (forward) and width with X
   extrudeGeo.rotateY(Math.PI / 2);
 
   const bodyMat = new THREE.MeshPhysicalMaterial({
     color: overrideColor !== null ? overrideColor : spec.color,
-    metalness: 0.6,
-    roughness: 0.24,
+    metalness: 0.62,
+    roughness: 0.2,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.08
+    clearcoatRoughness: 0.06
   });
 
   const chassis = new THREE.Mesh(extrudeGeo, bodyMat);
@@ -108,69 +265,123 @@ export function buildSculptedVehicleMesh(type, overrideColor = null) {
   chassis.receiveShadow = true;
   bodyGroup.add(chassis);
 
-  // Dark tinted cabin glass band
-  const cabinH = spec.emergency === 'ambulance' ? 0.55 : 0.44;
+  // Police white livery stripe along sides + hood badge
+  if (spec.emergency === 'police') {
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25, metalness: 0.2 });
+    const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.22, spec.length * 0.78), stripeMat);
+    sideL.position.set(-spec.width * 0.505, 0.82, 0);
+    const sideR = sideL.clone();
+    sideR.position.x = spec.width * 0.505;
+    bodyGroup.add(sideL, sideR);
+  }
+
+  // Semi-transparent cabin glass so seated real driver is visible inside!
+  const cabinH = spec.emergency === 'ambulance' ? 0.56 : 0.46;
+  const cabinY = spec.emergency === 'ambulance' ? 1.62 : spec.isGarbageTruck ? 1.92 : 1.3;
+  const cabinZ = spec.isGarbageTruck ? -1.4 : 0.04;
   const cabin = new THREE.Mesh(
-    new THREE.BoxGeometry(spec.width * 0.88, cabinH, spec.length * 0.44),
+    new THREE.BoxGeometry(spec.width * 0.88, cabinH, spec.length * 0.45),
     _glassMat
   );
-  cabin.position.set(0, spec.emergency === 'ambulance' ? 1.62 : spec.isGarbageTruck ? 1.92 : 1.28, spec.isGarbageTruck ? -1.4 : 0.05);
+  cabin.position.set(0, cabinY, cabinZ);
   bodyGroup.add(cabin);
 
-  // Front & rear bumpers + front radiator grille
+  // Interior dashboard + real seated NPC driver (hidden when car is parked empty or police dismount!)
+  const driverMesh = createSeatedDriverMesh(spec.emergency === 'police');
+  driverMesh.position.set(-spec.width * 0.2, cabinY - 0.34, cabinZ - 0.08);
+  bodyGroup.add(driverMesh);
+
+  // Sculpted side mirrors on both front doors
+  for (const sx of [-1, 1]) {
+    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.16), bodyMat);
+    mirror.position.set(sx * (spec.width * 0.56), cabinY - 0.12, cabinZ - spec.length * 0.16);
+    bodyGroup.add(mirror);
+  }
+
+  // Sport rear spoiler / SUV roof rails / dual chrome exhaust pipes
+  if (spec.hasSpoiler) {
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(spec.width * 0.92, 0.08, 0.34), _bumperMat);
+    wing.position.set(0, 1.18, spec.length * 0.44);
+    const legL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.28, 0.18), _bumperMat);
+    legL.position.set(-spec.width * 0.32, 1.02, spec.length * 0.44);
+    const legR = legL.clone();
+    legR.position.x = spec.width * 0.32;
+    bodyGroup.add(wing, legL, legR);
+  }
+  if (spec.hasRoofRails) {
+    for (const sx of [-spec.width * 0.36, spec.width * 0.36]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, spec.length * 0.5), _chromeMat);
+      rail.position.set(sx, 1.98, 0.25);
+      bodyGroup.add(rail);
+    }
+  }
+
+  // Front & rear bumpers, chrome radiator grille, dual exhausts
   const frontZ = -spec.length / 2 - 0.04;
   const rearZ = spec.length / 2 + 0.04;
   const fBump = new THREE.Mesh(new THREE.BoxGeometry(spec.width * 0.98, 0.28, 0.24), _bumperMat);
   fBump.position.set(0, 0.44, frontZ);
   const rBump = fBump.clone();
   rBump.position.set(0, 0.44, rearZ);
-  const grille = new THREE.Mesh(new THREE.BoxGeometry(spec.width * 0.56, 0.24, 0.1), _bumperMat);
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(spec.width * 0.56, 0.24, 0.12), _chromeMat);
   grille.position.set(0, 0.68, frontZ - 0.03);
   bodyGroup.add(fBump, rBump, grille);
 
-  // Headlights + volumetric light cones + taillights
+  for (const sx of [-spec.width * 0.28, spec.width * 0.28]) {
+    const exh = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.24, 10), _chromeMat);
+    exh.rotation.x = Math.PI / 2;
+    exh.position.set(sx, 0.34, rearZ + 0.08);
+    bodyGroup.add(exh);
+  }
+
+  // Per-vehicle brake taillight material
+  const taillightMat = new THREE.MeshStandardMaterial({
+    color: 0xdc2626,
+    emissive: 0xff1e1e,
+    emissiveIntensity: 0.8
+  });
+
   const cones = [];
   for (const sx of [-spec.width * 0.34, spec.width * 0.34]) {
-    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.12), _headlightMat);
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.16, 0.12), _headlightMat);
     hl.position.set(sx, 0.72, frontZ - 0.02);
     bodyGroup.add(hl);
 
     const cone = new THREE.Mesh(_coneGeo, _coneMat);
-    cone.position.set(sx, 0.62, frontZ - 5.1);
+    cone.position.set(sx, 0.62, frontZ - 4.9);
+    cone.visible = false;
     bodyGroup.add(cone);
     cones.push(cone);
 
-    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.16, 0.12), _taillightMat);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.16, 0.12), taillightMat);
     tl.position.set(sx, 0.74, rearZ + 0.02);
     bodyGroup.add(tl);
   }
 
-  // Emergency roof strobes (Police / Ambulance)
+  // Emergency roof lightbar (Police / Ambulance)
   let strobes = null;
   if (spec.emergency) {
-    const barY = spec.emergency === 'ambulance' ? 2.38 : 1.66;
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.12, 0.28), _bumperMat);
+    const barY = spec.emergency === 'ambulance' ? 2.38 : 1.68;
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.12, 0.3), _bumperMat);
     bar.position.set(0, barY, -0.1);
-    const matL = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 3.5
-    });
+    const matL = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 3.0 });
     const matR = new THREE.MeshStandardMaterial({
       color: spec.emergency === 'police' ? 0xef4444 : 0xffffff,
       emissive: spec.emergency === 'police' ? 0xff2222 : 0x38bdf8,
-      emissiveIntensity: 3.5
+      emissiveIntensity: 3.0
     });
-    const lightL = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.18, 0.24), matL);
+    const lightL = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.24), matL);
     lightL.position.set(-0.34, barY + 0.08, -0.1);
-    const lightR = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.18, 0.24), matR);
+    const lightR = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.24), matR);
     lightR.position.set(0.34, barY + 0.08, -0.1);
     bodyGroup.add(bar, lightL, lightR);
     strobes = { matL, matR };
   }
 
-  // 4 sculpted 3D wheels with steering pivots on front axle
+  // 4 High-Poly wheels with sculpted arches & steering pivots
   const wheelZ = spec.length * 0.31;
-  const wheelX = spec.width * 0.47;
-  const wheelY = 0.42;
+  const wheelX = spec.width * 0.48;
+  const wheelY = 0.43;
   const wheels = [];
   const frontPivots = [];
   const positions = [
@@ -182,205 +393,249 @@ export function buildSculptedVehicleMesh(type, overrideColor = null) {
   for (const [wx, wy, wz, isFront] of positions) {
     const pivot = new THREE.Group();
     pivot.position.set(wx, wy, wz);
-    const wMesh = createSculptedWheel();
+    const wMesh = createHighPolyWheel();
     pivot.add(wMesh);
     root.add(pivot);
     wheels.push(wMesh);
     if (isFront) frontPivots.push(pivot);
   }
 
-  return { root, bodyGroup, wheels, frontPivots, cones, strobes, spec };
+  return { root, bodyGroup, wheels, frontPivots, cones, strobes, taillightMat, driverMesh, spec };
 }
 
-// Articulated hierarchical humanoid rig (pelvis, torso, head, 2-segment arms & legs, composite 3D weapon)
-export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a, skinColor = 0xf1c27d, hatColor = null, role = 'civilian' } = {}) {
+// High-Poly Articulated Humanoid Rig (sculpted shoulders, neck, hair/hat, collar, utility belt, joints)
+export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a, skinColor = 0xf1c27d, hatColor = null, role = 'civilian', hasBackpack = false } = {}) {
   const root = new THREE.Group();
   const pelvis = new THREE.Group();
   pelvis.position.y = 0.94;
   root.add(pelvis);
 
-  const skinMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.65 });
-  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.55 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsColor, roughness: 0.72 });
-  const shoeMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.6 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.6 });
+  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.52 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsColor, roughness: 0.7 });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.55 });
+  const beltMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.4, roughness: 0.4 });
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.85, roughness: 0.2 });
 
-  // Torso
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.19, 0.64, 10), shirtMat);
+  // Sculpted torso + waist belt + chest detail
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 0.64, 14), shirtMat);
   torso.position.y = 0.34;
   torso.castShadow = true;
   pelvis.add(torso);
 
-  // Head
+  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.195, 0.08, 14), beltMat);
+  belt.position.y = 0.04;
+  pelvis.add(belt);
+
+  if (role === 'police') {
+    const badge = new THREE.Mesh(new THREE.CircleGeometry(0.045, 10), goldMat);
+    badge.position.set(0.09, 0.46, -0.21);
+    badge.rotation.y = Math.PI;
+    pelvis.add(badge);
+  } else if (hasBackpack) {
+    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.38, 0.15), new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 }));
+    pack.position.set(0, 0.38, 0.24);
+    pelvis.add(pack);
+  }
+
+  // Neck + High-Poly sculpted head + hair or police cap
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.078, 0.12, 10), skinMat);
+  neck.position.y = 0.69;
+  pelvis.add(neck);
+
   const headGroup = new THREE.Group();
-  headGroup.position.y = 0.78;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.17, 12, 10), skinMat);
+  headGroup.position.y = 0.82;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.168, 16, 14), skinMat);
   head.castShadow = true;
   headGroup.add(head);
 
   if (hatColor !== null) {
     const cap = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.18, 0.18, 0.1, 10),
-      new THREE.MeshStandardMaterial({ color: hatColor, roughness: 0.5 })
+      new THREE.CylinderGeometry(0.175, 0.175, 0.1, 14),
+      new THREE.MeshStandardMaterial({ color: hatColor, roughness: 0.45 })
     );
-    cap.position.y = 0.13;
-    headGroup.add(cap);
+    cap.position.y = 0.12;
+    const brim = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.025, 0.14),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4 })
+    );
+    brim.position.set(0, 0.08, -0.15);
+    headGroup.add(cap, brim);
+  } else {
+    const hair = new THREE.Mesh(
+      new THREE.SphereGeometry(0.174, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      new THREE.MeshStandardMaterial({ color: role === 'player' ? 0x1c1917 : 0x3f2e21, roughness: 0.85 })
+    );
+    hair.position.y = 0.02;
+    headGroup.add(hair);
   }
   pelvis.add(headGroup);
 
-  // Two-segment legs (thigh + shin)
   const makeLeg = (sx) => {
     const hip = new THREE.Group();
     hip.position.set(sx * 0.11, 0.0, 0);
-    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.072, 0.45, 8), pantsMat);
+    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.072, 0.45, 10), pantsMat);
     thigh.position.y = -0.22;
     thigh.castShadow = true;
     hip.add(thigh);
 
     const knee = new THREE.Group();
     knee.position.y = -0.45;
-    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.055, 0.44, 8), pantsMat);
+    const kneeCap = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), pantsMat);
+    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.056, 0.43, 10), pantsMat);
     shin.position.y = -0.22;
-    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.22), shoeMat);
+    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.09, 0.24), shoeMat);
     shoe.position.set(0, -0.44, -0.04);
-    knee.add(shin, shoe);
+    knee.add(kneeCap, shin, shoe);
     hip.add(knee);
     pelvis.add(hip);
     return { hip, knee };
   };
 
-  // Two-segment arms (upper + forearm)
+  const legL = makeLeg(-1);
+  const legR = makeLeg(1);
+
   const makeArm = (sx) => {
     const shoulder = new THREE.Group();
-    shoulder.position.set(sx * 0.28, 0.60, 0);
-    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.055, 0.34, 8), shirtMat);
-    upper.position.y = -0.17;
-    shoulder.add(upper);
+    shoulder.position.set(sx * 0.26, 0.6, 0);
+    const deltoid = new THREE.Mesh(new THREE.SphereGeometry(0.074, 10, 8), shirtMat);
+    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.056, 0.32, 10), shirtMat);
+    upper.position.y = -0.16;
+    shoulder.add(deltoid, upper);
 
     const elbow = new THREE.Group();
-    elbow.position.y = -0.34;
-    const fore = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.045, 0.32, 8), skinMat);
-    fore.position.y = -0.16;
-    elbow.add(fore);
+    elbow.position.y = -0.32;
+    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.046, 0.3, 10), skinMat);
+    forearm.position.y = -0.15;
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 8), skinMat);
+    hand.position.y = -0.31;
+    elbow.add(forearm, hand);
     shoulder.add(elbow);
     pelvis.add(shoulder);
     return { shoulder, elbow };
   };
 
-  const legL = makeLeg(-1);
-  const legR = makeLeg(1);
   const armL = makeArm(-1);
   const armR = makeArm(1);
 
-  // Composite 3D weapon mount in right hand
-  const weaponMount = new THREE.Group();
-  weaponMount.position.set(0, -0.32, -0.08);
-  armR.elbow.add(weaponMount);
+  const weaponGroup = new THREE.Group();
+  weaponGroup.position.set(0, -0.3, -0.14);
+  const gunMat = new THREE.MeshStandardMaterial({ color: 0x111827, metalness: 0.78, roughness: 0.28 });
+  const gunBody = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.1, 0.34), gunMat);
+  const gunGrip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.13, 0.07), gunMat);
+  gunGrip.position.set(0, -0.09, 0.1);
+  weaponGroup.add(gunBody, gunGrip);
+  weaponGroup.visible = false;
+  armR.elbow.add(weaponGroup);
 
-  const gunMetal = new THREE.MeshStandardMaterial({ color: 0x1f2937, metalness: 0.85, roughness: 0.25 });
-  const gunWood = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.7 });
-
-  const makeWeapon = (kind) => {
-    const wg = new THREE.Group();
-    if (kind === 'pistol') {
-      const slide = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.07, 0.26), gunMetal);
-      const grip = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.13, 0.07), gunWood);
-      grip.position.set(0, -0.08, 0.08);
-      wg.add(slide, grip);
-    } else if (kind === 'shotgun') {
-      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.72, 8), gunMetal);
-      barrel.rotation.x = Math.PI / 2;
-      barrel.position.z = -0.22;
-      const stock = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.09, 0.32), gunWood);
-      stock.position.set(0, -0.03, 0.18);
-      wg.add(barrel, stock);
-    } else {
-      const body = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.1, 0.44), gunMetal);
-      body.position.z = -0.1;
-      const mag = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.06), gunMetal);
-      mag.position.set(0, -0.14, -0.12);
-      wg.add(body, mag);
-    }
-    wg.visible = false;
-    return wg;
-  };
-
-  const weapons3D = {
-    pistol: makeWeapon('pistol'),
-    shotgun: makeWeapon('shotgun'),
-    smg: makeWeapon('smg')
-  };
-  weaponMount.add(weapons3D.pistol, weapons3D.shotgun, weapons3D.smg);
+  let phase = Math.random() * 10;
+  let recoil = 0;
 
   return {
-    root, pelvis, torso, headGroup, legL, legR, armL, armR,
-    shirtMat, weapons3D, role, animPhase: 0, recoil: 0, fallen: false,
-    setWeapon(name) {
-      Object.entries(weapons3D).forEach(([k, m]) => { m.visible = k === name; });
+    root,
+    pelvis,
+    headGroup,
+    shirtMat,
+    weaponGroup,
+    setWeapon(type) {
+      weaponGroup.visible = Boolean(type);
+      if (type === 'shotgun') gunBody.scale.set(1.1, 1.1, 2.0);
+      else if (type === 'smg') gunBody.scale.set(1.2, 1.2, 1.45);
+      else gunBody.scale.set(1, 1, 1);
     },
     setShirtColor(hex) {
       shirtMat.color.set(hex);
     },
-    animate(dt, speed, aiming = false, isFallen = false) {
-      if (isFallen) {
-        pelvis.rotation.x += (Math.PI / 2 - pelvis.rotation.x) * Math.min(1, dt * 8);
-        pelvis.position.y += (0.25 - pelvis.position.y) * Math.min(1, dt * 8);
+    animate(dt, speed, aiming, fallen, talking = false) {
+      if (fallen) {
+        pelvis.rotation.x = THREE.MathUtils.lerp(pelvis.rotation.x, -Math.PI / 2, Math.min(1, dt * 8));
+        pelvis.position.y = THREE.MathUtils.lerp(pelvis.position.y, 0.22, Math.min(1, dt * 8));
         return;
       }
-      pelvis.rotation.x *= 0.85;
-      if (speed > 0.25) {
-        this.animPhase += dt * (speed * 1.45);
-        const s = Math.sin(this.animPhase);
-        const amp = Math.min(0.85, speed * 0.09);
-        legL.hip.rotation.x = s * amp;
-        legR.hip.rotation.x = -s * amp;
-        legL.knee.rotation.x = Math.max(0, -s * amp * 0.9);
-        legR.knee.rotation.x = Math.max(0, s * amp * 0.9);
-        armL.shoulder.rotation.x = -s * amp * 0.85;
-        if (!aiming) armR.shoulder.rotation.x = s * amp * 0.85;
-        pelvis.position.y = 0.94 + Math.abs(Math.cos(this.animPhase)) * 0.05;
-      } else {
-        legL.hip.rotation.x *= 0.82;
-        legR.hip.rotation.x *= 0.82;
-        legL.knee.rotation.x *= 0.82;
-        legR.knee.rotation.x *= 0.82;
-        armL.shoulder.rotation.x *= 0.82;
-        if (!aiming) armR.shoulder.rotation.x *= 0.82;
-        pelvis.position.y = 0.94;
-      }
+      pelvis.rotation.x = THREE.MathUtils.lerp(pelvis.rotation.x, 0, Math.min(1, dt * 10));
+      const moving = speed > 0.2;
+      phase += dt * (moving ? Math.min(14, 5 + speed * 1.1) : 2.1);
+      const swing = moving ? Math.min(0.85, speed * 0.11) : 0;
+
+      pelvis.position.y = 0.94 + (moving ? Math.abs(Math.sin(phase)) * 0.06 : Math.sin(phase) * 0.014);
+      legL.hip.rotation.x = Math.sin(phase) * swing;
+      legR.hip.rotation.x = -Math.sin(phase) * swing;
+      legL.knee.rotation.x = Math.max(0, -Math.cos(phase) * swing * 0.95);
+      legR.knee.rotation.x = Math.max(0, Math.cos(phase) * swing * 0.95);
+
+      armL.shoulder.rotation.x = -Math.sin(phase) * swing * 0.8;
+      armL.elbow.rotation.x = -Math.abs(Math.sin(phase)) * 0.35;
+
+      recoil = Math.max(0, recoil - dt * 6);
       if (aiming) {
-        armR.shoulder.rotation.x = Math.PI * 0.46 + this.recoil;
-        armR.elbow.rotation.x = 0.1;
+        armR.shoulder.rotation.x = Math.PI * 0.48 + recoil * 0.35;
+        armR.elbow.rotation.x = -0.15;
+      } else if (talking) {
+        armR.shoulder.rotation.x = 0.42 + Math.sin(phase * 2.2) * 0.18;
+        armR.elbow.rotation.x = -0.65;
+        headGroup.rotation.y = Math.sin(phase * 1.1) * 0.18;
       } else {
-        armR.elbow.rotation.x = 0.18;
+        armR.shoulder.rotation.x = Math.sin(phase) * swing * 0.8;
+        armR.elbow.rotation.x = -Math.abs(Math.cos(phase)) * 0.35;
+        headGroup.rotation.y = THREE.MathUtils.lerp(headGroup.rotation.y, 0, Math.min(1, dt * 6));
       }
-      this.recoil *= 0.78;
-    }
+    },
+    get recoil() { return recoil; },
+    set recoil(v) { recoil = v; }
   };
 }
 
-// Vehicle Manager with realistic roll/pitch, drift skidmarks, hill alignment, AI traffic & Police chase
 export class VehicleManager {
-  constructor(scene, world, sound) {
+  constructor(scene, world, sound, onPoliceDismount = null) {
     this.scene = scene;
     this.world = world;
     this.sound = sound;
+    this.onPoliceDismount = onPoliceDismount;
     this.vehicles = [];
     this.skidMarks = [];
     this.skidIndex = 0;
+    this.sparks = [];
+    this.sparkIndex = 0;
+    this.lastImpactIntensity = 0;
 
     this._initSkidPool();
+    this._initSparkPool();
     this._spawnInitialFleet();
   }
 
   _initSkidPool() {
-    const geo = new THREE.PlaneGeometry(0.32, 1.3);
+    const geo = new THREE.PlaneGeometry(0.32, 0.95);
     geo.rotateX(-Math.PI / 2);
-    const mat = new THREE.MeshBasicMaterial({ color: 0x05070a, transparent: true, opacity: 0.55, depthWrite: false });
+    const mat = new THREE.MeshBasicMaterial({ color: 0x0a0a0a, transparent: true, opacity: 0.42, depthWrite: false });
     for (let i = 0; i < 160; i++) {
       const m = new THREE.Mesh(geo, mat);
       m.visible = false;
       this.scene.add(m);
       this.skidMarks.push(m);
+    }
+  }
+
+  _initSparkPool() {
+    const geo = new THREE.BoxGeometry(0.12, 0.12, 0.28);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xfde047 });
+    for (let i = 0; i < 42; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      m.visible = false;
+      this.scene.add(m);
+      this.sparks.push({ mesh: m, vx: 0, vy: 0, vz: 0, ttl: 0 });
+    }
+  }
+
+  _emitSparks(x, y, z, count = 8) {
+    for (let i = 0; i < count; i++) {
+      const sp = this.sparks[this.sparkIndex];
+      this.sparkIndex = (this.sparkIndex + 1) % this.sparks.length;
+      sp.mesh.position.set(x, y + 0.65, z);
+      sp.vx = (Math.random() - 0.5) * 12;
+      sp.vy = 2.8 + Math.random() * 5.2;
+      sp.vz = (Math.random() - 0.5) * 12;
+      sp.ttl = 0.24 + Math.random() * 0.24;
+      sp.mesh.visible = true;
     }
   }
 
@@ -391,66 +646,192 @@ export class VehicleManager {
     built.root.rotation.y = heading;
     this.scene.add(built.root);
 
+    // Hide cabin driver when parked empty; show when AI/Police is driving
+    if (built.driverMesh) built.driverMesh.visible = Boolean(ai);
+
     const v = {
-      id: `veh_${this.vehicles.length}`,
+      id: `veh_${this.vehicles.length}_${Date.now()}`,
       type,
       ...built,
       x, y, z,
+      vx: 0, vy: 0, vz: 0,
       heading,
       speed: 0,
       steer: 0,
       roll: 0,
       pitch: 0,
+      suspOffset: 0,
+      suspVel: 0,
+      gear: 1,
+      rpm: 0.2,
+      braking: false,
+      reverseWait: 0,
+      hornCd: 0,
       sirenOn: false,
       ai,
       route,
-      isPoliceChase: false,
-      skidTimer: 0
+      skidTimer: 0,
+      // Tactical Police 4-State AI fields (ZERO circling!)
+      policeState: type === 'polizia' ? 'patrol' : 'none', // patrol | chase | stopping | dismounted
+      stuckTimer: 0,
+      backupTimer: 0,
+      dismountedOfficers: [],
+      // Aircraft flight fields
+      airborne: false,
+      altitude: 0,
+      flightPitch: 0,
+      flightRoll: 0
     };
     this.vehicles.push(v);
     return v;
   }
 
   _spawnInitialFleet() {
-    // Player starter parked vehicles around Metropoli Centro
-    this.spawnVehicle('sportiva', 8, 8, 0, false, 0xdc2626);
-    this.spawnVehicle('berlina', -8, 12, Math.PI, false, 0x1d4ed8);
-    this.spawnVehicle('suv', 12, -16, Math.PI / 2, false, 0x1e293b);
-    this.spawnVehicle('fuoristrada', -14, -22, 0, false, 0x4d7c0f);
-    this.spawnVehicle('ambulanza', 24, -14, 0, false);
-    this.spawnVehicle('polizia', -24, 18, Math.PI / 2, false);
-    this.spawnVehicle('camion_rifiuti', 30, 82, 0, false);
+    // 1. Player-ready parked showcase fleet around Metropoli, Airport & Towns
+    this.spawnVehicle('berlina', 8, 8, Math.PI, false, 0x2563eb);
+    this.spawnVehicle('sportiva', -10, 12, 0, false, 0xdc2626);
+    this.spawnVehicle('suv', 56, 8, Math.PI / 2, false, 0x1e293b);
+    this.spawnVehicle('fuoristrada', -56, -8, -Math.PI / 2, false, 0x4d7c0f);
+    this.spawnVehicle('ambulanza', 48, -16, Math.PI, false);
+    this.spawnVehicle('camion_rifiuti', 50, 74, 0, false);
 
-    // Parked vehicles in Valverde & Pietralta
-    this.spawnVehicle('fuoristrada', -10, -545, 0, false, 0x92400e);
-    this.spawnVehicle('ambulanza', 24, -572, 0, false);
-    this.spawnVehicle('berlina', 545, -10, Math.PI / 2, false, 0x0f766e);
-    this.spawnVehicle('ambulanza', 572, -24, Math.PI / 2, false);
+    // Flyable High-Poly Coastal Private Jet right on the Airport Runway 09!
+    this.spawnVehicle('jet', -175, 598, -Math.PI / 2, false);
+    // Parked airport shuttle SUV near Terminal
+    this.spawnVehicle('suv', -66, 444, Math.PI, false, 0xf8fafc);
 
-    // Fast AI Traffic on North & East Highways + Metropoli avenues
-    const trafficDefs = [
-      { type: 'berlina', x: 5, z: -260, h: 0, route: 'hw_n_up', col: 0x3b82f6 },
-      { type: 'sportiva', x: -5, z: -420, h: Math.PI, route: 'hw_n_dn', col: 0xf59e0b },
-      { type: 'suv', x: 5, z: -460, h: 0, route: 'hw_n_up', col: 0x475569 },
-      { type: 'berlina', x: 260, z: 5, h: -Math.PI / 2, route: 'hw_e_out', col: 0x10b981 },
-      { type: 'sportiva', x: 430, z: -5, h: Math.PI / 2, route: 'hw_e_in', col: 0xe11d48 },
-      { type: 'suv', x: 340, z: 5, h: -Math.PI / 2, route: 'hw_e_out', col: 0x6366f1 },
-      { type: 'berlina', x: 66, z: -120, h: Math.PI, route: 'metro_ns', col: 0x94a3b8 },
-      { type: 'polizia', x: -66, z: 100, h: 0, route: 'metro_ns2', col: null },
-      { type: 'polizia', x: 110, z: 66, h: Math.PI / 2, route: 'metro_ew', col: null }
+    // Country town parked vehicles (Valverde & Pietralta)
+    this.spawnVehicle('fuoristrada', -14, -860, 0, false, 0x9a3412);
+    this.spawnVehicle('berlina', 922, 16, Math.PI / 2, false, 0x0f766e);
+
+    // 2. Tactical Police Patrol Fleet (real visible officers at wheel!)
+    this.spawnVehicle('polizia', 3.5, -90, Math.PI, true, null, { axis: 'z', dir: 1, lane: 3.5, min: -290, max: 290 });
+    this.spawnVehicle('polizia', -62.5, 110, 0, true, null, { axis: 'z', dir: -1, lane: -62.5, min: -290, max: 290 });
+    this.spawnVehicle('polizia', 120, 69.5, Math.PI / 2, true, null, { axis: 'x', dir: -1, lane: 69.5, min: -290, max: 290 });
+    this.spawnVehicle('polizia', -140, -62.5, -Math.PI / 2, true, null, { axis: 'x', dir: 1, lane: -62.5, min: -290, max: 290 });
+
+    // 3. DENSE HIGHWAY & HIGH MOUNTAIN BRIDGE TRAFFIC (East Cable-Stayed Viaduct A4 + North Arch Viaduct A1 + Airport Highway!)
+    const hwyColors = [0x1d4ed8, 0xdc2626, 0xf8fafc, 0x0f172a, 0xd97706, 0x059669, 0x64748b, 0x7c3aed];
+    const hwyTypes = ['berlina', 'suv', 'sportiva', 'fuoristrada', 'camion_rifiuti', 'berlina'];
+
+    // East High Mountain Cable-Stayed Bridge (x: 335..845, both fast lanes z = +5.2 & z = -5.2!)
+    for (let i = 0; i < 4; i++) {
+      this.spawnVehicle(hwyTypes[i % hwyTypes.length], 370 + i * 115, 5.2, -Math.PI / 2, true, hwyColors[i], {
+        axis: 'x', dir: 1, lane: 5.2, min: 340, max: 835, isHighway: true
+      });
+      this.spawnVehicle(hwyTypes[(i + 2) % hwyTypes.length], 810 - i * 115, -5.2, Math.PI / 2, true, hwyColors[(i + 4) % hwyColors.length], {
+        axis: 'x', dir: -1, lane: -5.2, min: 340, max: 835, isHighway: true
+      });
+    }
+
+    // North Elevated Arch Viaduct (z: -340..-785, both fast lanes x = +5.2 & x = -5.2!)
+    for (let i = 0; i < 4; i++) {
+      this.spawnVehicle(hwyTypes[(i + 1) % hwyTypes.length], 5.2, -370 - i * 105, 0, true, hwyColors[(i + 2) % hwyColors.length], {
+        axis: 'z', dir: -1, lane: 5.2, min: -775, max: -340, isHighway: true
+      });
+      this.spawnVehicle(hwyTypes[(i + 3) % hwyTypes.length], -5.2, -750 + i * 105, Math.PI, true, hwyColors[(i + 5) % hwyColors.length], {
+        axis: 'z', dir: 1, lane: -5.2, min: -775, max: -340, isHighway: true
+      });
+    }
+
+    // Coastal Airport Highway traffic (x = -66, z: 220..445)
+    this.spawnVehicle('berlina', -62.5, 360, Math.PI, true, 0xf59e0b, { axis: 'z', dir: 1, lane: -62.5, min: 210, max: 445, isHighway: true });
+    this.spawnVehicle('suv', -69.5, 420, 0, true, 0x0ea5e9, { axis: 'z', dir: -1, lane: -69.5, min: 210, max: 445, isHighway: true });
+
+    // 4. LIVELY URBAN METROPOLI TRAFFIC (Obeys 3D Traffic Lights & Pedestrian Crosswalks!)
+    const urbanRoutes = [
+      { type: 'berlina', x: 3.5, z: -180, h: Math.PI, axis: 'z', dir: 1, lane: 3.5, col: 0x0ea5e9 },
+      { type: 'suv', x: -3.5, z: 165, h: 0, axis: 'z', dir: -1, lane: -3.5, col: 0x475569 },
+      { type: 'sportiva', x: 69.5, z: -240, h: Math.PI, axis: 'z', dir: 1, lane: 69.5, col: 0xe11d48 },
+      { type: 'berlina', x: 62.5, z: 210, h: 0, axis: 'z', dir: -1, lane: 62.5, col: 0xf59e0b },
+      { type: 'fuoristrada', x: -69.5, z: -150, h: Math.PI, axis: 'z', dir: 1, lane: -69.5, col: 0x16a34a },
+      { type: 'berlina', x: -135.5, z: 180, h: 0, axis: 'z', dir: -1, lane: -135.5, col: 0x9333ea },
+      { type: 'suv', x: 135.5, z: -90, h: Math.PI, axis: 'z', dir: 1, lane: 135.5, col: 0xf8fafc },
+      { type: 'berlina', x: 190, z: 3.5, h: Math.PI / 2, axis: 'x', dir: -1, lane: 3.5, col: 0x2563eb },
+      { type: 'sportiva', x: -190, z: -3.5, h: -Math.PI / 2, axis: 'x', dir: 1, lane: -3.5, col: 0xd97706 },
+      { type: 'suv', x: 240, z: -62.5, h: Math.PI / 2, axis: 'x', dir: -1, lane: -62.5, col: 0x0f172a },
+      { type: 'berlina', x: -210, z: 62.5, h: -Math.PI / 2, axis: 'x', dir: 1, lane: 62.5, col: 0x10b981 },
+      { type: 'camion_rifiuti', x: 150, z: 135.5, h: Math.PI / 2, axis: 'x', dir: -1, lane: 135.5, col: 0x65a30d },
+      { type: 'berlina', x: -160, z: -135.5, h: -Math.PI / 2, axis: 'x', dir: 1, lane: -135.5, col: 0xf43f5e },
+      { type: 'suv', x: 100, z: 194.5, h: Math.PI / 2, axis: 'x', dir: -1, lane: 194.5, col: 0x3b82f6 }
     ];
-    for (const t of trafficDefs) {
-      this.spawnVehicle(t.type, t.x, t.z, t.h, true, t.col, t.route);
+    for (const r of urbanRoutes) {
+      this.spawnVehicle(r.type, r.x, r.z, r.h, true, r.col, {
+        axis: r.axis, dir: r.dir, lane: r.lane, min: -305, max: 305, isHighway: false
+      });
     }
   }
 
-  findNearestVehicle(x, z, maxDist = 5.5) {
+  findNearestVehicle(x, z, maxDist = 6.2) {
     let best = null, bestD = maxDist;
     for (const v of this.vehicles) {
-      const d = Math.hypot(x - v.x, z - v.z);
-      if (d < bestD) { bestD = d; best = v; }
+      const lim = v.spec.isAircraft ? Math.max(maxDist, 8.8) : maxDist;
+      const d = Math.hypot(v.x - x, v.z - z);
+      if (d < lim && d < bestD + (v.spec.isAircraft ? 3 : 0)) {
+        bestD = d;
+        best = v;
+      }
     }
     return best;
+  }
+
+  _getVehicleSpheres(v) {
+    const r = v.spec.width * 0.54;
+    const off = Math.max(0.45, v.spec.length * 0.27);
+    const fx = -Math.sin(v.heading);
+    const fz = -Math.cos(v.heading);
+    return [
+      { x: v.x + fx * off, z: v.z + fz * off, r },
+      { x: v.x - fx * off, z: v.z - fz * off, r }
+    ];
+  }
+
+  resolveEntityAgainstVehicles(x, z, radius = 0.55) {
+    let rx = x, rz = z;
+    let hitVehicle = null;
+    let impactSpeed = 0;
+
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (v.airborne && v.y > getTerrainHeight(x, z) + 3.5) continue;
+      const spheres = this._getVehicleSpheres(v);
+      for (let s = 0; s < 2; s++) {
+        const sp = spheres[s];
+        const dx = rx - sp.x;
+        const dz = rz - sp.z;
+        const minDist = radius + sp.r;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDist * minDist) {
+          const dist = Math.sqrt(dSq) || 0.001;
+          const push = minDist - dist;
+          rx += (dx / dist) * push;
+          rz += (dz / dist) * push;
+          hitVehicle = v;
+          impactSpeed = Math.max(impactSpeed, Math.hypot(v.vx, v.vz));
+        }
+      }
+    }
+    return { x: rx, z: rz, hitVehicle, impactSpeed };
+  }
+
+  getNearestActiveSirenInfo(px, pz, playerVehicle, wantedLevel) {
+    if (playerVehicle && playerVehicle.sirenOn) {
+      return { volume: 1.0, type: playerVehicle.type === 'ambulanza' ? 'ambulance' : 'police' };
+    }
+    let minD = Infinity;
+    let type = 'police';
+    for (const v of this.vehicles) {
+      const active = v.sirenOn || (v.type === 'polizia' && wantedLevel > 0);
+      if (!active) continue;
+      const d = Math.hypot(v.x - px, v.z - pz);
+      if (d < minD) {
+        minD = d;
+        type = v.type === 'ambulanza' ? 'ambulance' : 'police';
+      }
+    }
+    if (minD > 115) return { volume: 0, type };
+    const vol = Math.pow(Math.max(0, 1 - minD / 115), 1.5);
+    return { volume: vol, type };
   }
 
   _dropSkid(v) {
@@ -468,93 +849,609 @@ export class VehicleManager {
     }
   }
 
-  update(dt, playerVehicle, input, playerPos, wantedLevel, isNight) {
+  _updateGearbox(v) {
+    const kmh = Math.abs(v.speed) * 3.6;
+    if (v.spec.isAircraft) {
+      v.gear = v.airborne ? 'FLY' : 'TAX';
+      v.rpm = THREE.MathUtils.clamp(0.25 + kmh / 240, 0.2, 1.0);
+      return;
+    }
+    if (v.speed < -0.5) {
+      v.gear = 'R';
+      v.rpm = Math.min(1, 0.25 + kmh / 45);
+      return;
+    }
+    const maxKmh = v.spec.maxSpeed * 3.6;
+    const cuts = [0, maxKmh * 0.22, maxKmh * 0.44, maxKmh * 0.66, maxKmh * 0.85, maxKmh * 1.15];
+    let g = 1;
+    for (let i = 1; i <= 5; i++) {
+      if (kmh >= cuts[i - 1]) g = i;
+    }
+    const low = cuts[g - 1], high = cuts[g];
+    const ratio = (kmh - low) / Math.max(1, high - low);
+    v.gear = g;
+    v.rpm = THREE.MathUtils.clamp(0.24 + ratio * 0.72, 0.18, 1.0);
+  }
+
+  _resolveVehicleWorldSolid(v) {
+    const spheres = this._getVehicleSpheres(v);
+    let anyHit = false;
+    let totalPushX = 0, totalPushZ = 0;
+    let hitNx = 0, hitNz = 0;
+
+    for (let s = 0; s < 2; s++) {
+      const sp = spheres[s];
+      const res = this.world.resolveWallCollision(sp.x, sp.z, sp.r);
+      if (res.hit) {
+        totalPushX += (res.x - sp.x);
+        totalPushZ += (res.z - sp.z);
+        hitNx = res.nx;
+        hitNz = res.nz;
+        anyHit = true;
+      }
+    }
+
+    if (anyHit) {
+      v.x += totalPushX;
+      v.z += totalPushZ;
+      const vn = v.vx * hitNx + v.vz * hitNz;
+      if (vn < 0) {
+        const impact = Math.abs(vn);
+        v.vx -= hitNx * vn * 1.25;
+        v.vz -= hitNz * vn * 1.25;
+        v.vx *= 0.82;
+        v.vz *= 0.82;
+        const fx = -Math.sin(v.heading), fz = -Math.cos(v.heading);
+        v.speed = v.vx * fx + v.vz * fz;
+        if (impact > 4.5) {
+          this._emitSparks(v.x - hitNx * v.spec.width * 0.5, v.y, v.z - hitNz * v.spec.width * 0.5, 6);
+          return impact;
+        }
+      }
+    }
+    return 0;
+  }
+
+  _resolveVehicleToVehicleCollisions(playerVehicle) {
+    const n = this.vehicles.length;
+    for (let i = 0; i < n; i++) {
+      const a = this.vehicles[i];
+      if (a.airborne) continue;
+      const spA = this._getVehicleSpheres(a);
+      for (let j = i + 1; j < n; j++) {
+        const b = this.vehicles[j];
+        if (b.airborne) continue;
+        if (Math.abs(a.x - b.x) > 9.5 || Math.abs(a.z - b.z) > 9.5) continue;
+        if (Math.abs(a.y - b.y) > 3.2) continue; // Separate bridge vs canyon underneath!
+        const spB = this._getVehicleSpheres(b);
+
+        let maxOverlap = 0, bestNx = 0, bestNz = 0, hitX = 0, hitZ = 0;
+        for (let ia = 0; ia < 2; ia++) {
+          for (let ib = 0; ib < 2; ib++) {
+            const dx = spB[ib].x - spA[ia].x;
+            const dz = spB[ib].z - spA[ia].z;
+            const minD = spA[ia].r + spB[ib].r;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < minD * minD) {
+              const dist = Math.sqrt(dSq) || 0.001;
+              const ov = minD - dist;
+              if (ov > maxOverlap) {
+                maxOverlap = ov;
+                bestNx = dx / dist;
+                bestNz = dz / dist;
+                hitX = (spA[ia].x + spB[ib].x) * 0.5;
+                hitZ = (spA[ia].z + spB[ib].z) * 0.5;
+              }
+            }
+          }
+        }
+
+        if (maxOverlap > 0) {
+          const invMassA = 1 / a.spec.mass;
+          const invMassB = 1 / b.spec.mass;
+          const invSum = invMassA + invMassB;
+
+          a.x -= bestNx * maxOverlap * (invMassA / invSum);
+          a.z -= bestNz * maxOverlap * (invMassA / invSum);
+          b.x += bestNx * maxOverlap * (invMassB / invSum);
+          b.z += bestNz * maxOverlap * (invMassB / invSum);
+
+          const rvx = b.vx - a.vx;
+          const rvz = b.vz - a.vz;
+          const velAlongNormal = rvx * bestNx + rvz * bestNz;
+
+          if (velAlongNormal < 0) {
+            const restitution = 0.28;
+            const jImp = -(1 + restitution) * velAlongNormal / invSum;
+            a.vx -= bestNx * jImp * invMassA;
+            a.vz -= bestNz * jImp * invMassA;
+            b.vx += bestNx * jImp * invMassB;
+            b.vz += bestNz * jImp * invMassB;
+
+            const faX = -Math.sin(a.heading), faZ = -Math.cos(a.heading);
+            const fbX = -Math.sin(b.heading), fbZ = -Math.cos(b.heading);
+            a.speed = a.vx * faX + a.vz * faZ;
+            b.speed = b.vx * fbX + b.vz * fbZ;
+
+            const impactMag = Math.abs(velAlongNormal);
+            if (impactMag > 3.2) {
+              a.suspVel -= Math.min(2.2, impactMag * 0.08);
+              b.suspVel -= Math.min(2.2, impactMag * 0.08);
+              this._emitSparks(hitX, Math.max(a.y, b.y), hitZ, 8);
+              if (a === playerVehicle || b === playerVehicle) {
+                const norm = Math.min(1, impactMag / 22);
+                this.lastImpactIntensity = Math.max(this.lastImpactIntensity, norm);
+                this.sound?.playCrash(norm);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  _hasTrafficObstacleAhead(v, playerPos, npcs) {
+    const fx = -Math.sin(v.heading);
+    const fz = -Math.cos(v.heading);
+    const checkDist = Math.max(11.5, Math.abs(v.speed) * 0.8 + 5.0);
+
+    // 1. Vehicles ahead in same lane
+    for (const other of this.vehicles) {
+      if (other === v || other.airborne) continue;
+      if (Math.abs(other.y - v.y) > 3.5) continue;
+      const dx = other.x - v.x;
+      const dz = other.z - v.z;
+      const fwd = dx * fx + dz * fz;
+      if (fwd > 1.8 && fwd < checkDist) {
+        const lat = Math.abs(dx * (-fz) + dz * fx);
+        if (lat < (v.spec.width + other.spec.width) * 0.62) return true;
+      }
+    }
+    // 2. Player on foot directly in front
+    if (playerPos) {
+      const dx = playerPos.x - v.x;
+      const dz = playerPos.z - v.z;
+      const fwd = dx * fx + dz * fz;
+      if (fwd > 1.5 && fwd < 10.5) {
+        const lat = Math.abs(dx * (-fz) + dz * fx);
+        if (lat < v.spec.width * 0.82) return true;
+      }
+    }
+    // 3. Yield for crossing pedestrians on crosswalks
+    if (npcs) {
+      for (let i = 0; i < npcs.length; i++) {
+        const n = npcs[i];
+        if (n.fallen) continue;
+        const dx = n.x - v.x;
+        const dz = n.z - v.z;
+        if (Math.abs(dx) > 12 || Math.abs(dz) > 12) continue;
+        const fwd = dx * fx + dz * fz;
+        if (fwd > 1.6 && fwd < 9.5) {
+          const lat = Math.abs(dx * (-fz) + dz * fx);
+          if (lat < v.spec.width * 0.78) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  _updateJetFlight(v, dt, input) {
+    const gasIn = input.forward ? 1 : 0;
+    const brakeIn = input.backward ? 1 : 0;
+    const steerIn = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const climbIn = input.jump ? 1 : 0;
+
+    if (gasIn > 0) {
+      v.speed = Math.min(v.spec.maxSpeed, v.speed + v.spec.accel * dt);
+    } else if (brakeIn > 0) {
+      v.speed = Math.max(v.airborne ? 24 : -8, v.speed - v.spec.brakePower * dt);
+    } else if (!v.airborne) {
+      v.speed *= Math.pow(0.55, dt);
+    }
+
+    const groundY = getTerrainHeight(v.x, v.z);
+    // Lift off smoothly when fast on runway + Space or high speed!
+    if (!v.airborne && v.speed > 28 && (climbIn > 0 || v.speed > 46)) {
+      v.airborne = true;
+      v.vy = 6.5;
+    }
+
+    const turnScale = v.airborne ? 1.15 : Math.min(1, Math.abs(v.speed) / 7);
+    v.steer += (steerIn * 0.7 - v.steer) * Math.min(1, dt * 6);
+    v.heading += v.steer * v.spec.turnRate * turnScale * dt;
+
+    if (v.airborne) {
+      const targetPitch = climbIn > 0 ? 0.34 : (brakeIn > 0 ? -0.22 : (v.speed < 32 ? -0.15 : 0.0));
+      v.flightPitch += (targetPitch - v.flightPitch) * Math.min(1, dt * 4.5);
+      v.flightRoll += (-v.steer * 0.72 - v.flightRoll) * Math.min(1, dt * 5.0);
+
+      v.vy = Math.sin(v.flightPitch) * v.speed;
+      v.y = THREE.MathUtils.clamp(v.y + v.vy * dt, groundY, 260);
+      if (v.y <= groundY + 0.08 && v.flightPitch <= 0.04) {
+        v.airborne = false;
+        v.y = groundY;
+        v.vy = 0;
+        v.flightPitch = 0;
+        v.flightRoll = 0;
+      }
+    } else {
+      v.flightPitch *= Math.exp(-6 * dt);
+      v.flightRoll *= Math.exp(-6 * dt);
+      v.y = groundY;
+    }
+
+    const fx = -Math.sin(v.heading), fz = -Math.cos(v.heading);
+    v.vx = fx * v.speed;
+    v.vz = fz * v.speed;
+    v.x = THREE.MathUtils.clamp(v.x + v.vx * dt, -1240, 1240);
+    v.z = THREE.MathUtils.clamp(v.z + v.vz * dt, -1180, 1180);
+
+    if (!v.airborne) {
+      this._resolveVehicleWorldSolid(v);
+    }
+    v.altitude = Math.max(0, Math.round(v.y - Math.max(0, groundY)));
+    this._updateGearbox(v);
+  }
+
+  _updatePoliceAI(v, dt, playerPos, playerVehicle, wantedLevel, npcs) {
+    if (wantedLevel <= 0) {
+      v.sirenOn = false;
+      if (v.policeState === 'dismounted') {
+        v.policeState = 'patrol';
+        if (v.driverMesh) v.driverMesh.visible = true;
+      }
+      v.policeState = 'patrol';
+      this._updateTrafficVehicle(v, dt, playerVehicle ? null : playerPos, npcs);
+      return;
+    }
+
+    v.sirenOn = true;
+    const dx = playerPos.x - v.x;
+    const dz = playerPos.z - v.z;
+    const dist = Math.hypot(dx, dz);
+    const playerSpeed = playerVehicle ? Math.abs(playerVehicle.speed) : 0;
+
+    // 1. DISMOUNTED STATE: patrol car stays parked with strobes flashing while officers pursue on foot!
+    if (v.policeState === 'dismounted') {
+      v.braking = true;
+      v.speed *= Math.exp(-8 * dt);
+      v.vx *= Math.exp(-8 * dt);
+      v.vz *= Math.exp(-8 * dt);
+      if (v.driverMesh) v.driverMesh.visible = false;
+
+      // Re-board patrol car if player drove far away (> 76m) so chase keeps up!
+      if (dist > 76) {
+        v.policeState = 'chase';
+        v.stuckTimer = 0;
+        if (v.driverMesh) v.driverMesh.visible = true;
+      }
+      return;
+    }
+
+    // 2. STOPPING STATE: clean realistic deceleration to a complete stop, then officers dismount!
+    if (v.policeState === 'stopping') {
+      v.braking = true;
+      v.speed = Math.max(0, v.speed - 28 * dt);
+      const fx = -Math.sin(v.heading), fz = -Math.cos(v.heading);
+      v.vx = fx * v.speed;
+      v.vz = fz * v.speed;
+      v.x += v.vx * dt;
+      v.z += v.vz * dt;
+      this._resolveVehicleWorldSolid(v);
+
+      if (Math.abs(v.speed) < 1.1) {
+        v.speed = 0;
+        v.vx = 0;
+        v.vz = 0;
+        v.policeState = 'dismounted';
+        if (v.driverMesh) v.driverMesh.visible = false;
+        if (this.onPoliceDismount) this.onPoliceDismount(v);
+      }
+      return;
+    }
+
+    // 3. CHASE STATE: respects real steering & braking limits — NEVER orbits/circles around a stopped player!
+    v.policeState = 'chase';
+    if (v.driverMesh) v.driverMesh.visible = true;
+
+    // Decide to brake & dismount when closing in on a stopped/slow target or foot player, or when blocked!
+    const playerStopped = !playerVehicle || playerSpeed < 4.2;
+    if ((playerStopped && dist < 19.5) || (!playerVehicle && dist < 22) || (dist < 13.5 && playerSpeed < 9)) {
+      v.policeState = 'stopping';
+      return;
+    }
+    if (v.stuckTimer > 2.2 && dist < 56) {
+      v.policeState = 'stopping';
+      return;
+    }
+
+    // Brief reverse maneuver if nose hit a building far from player
+    if (v.backupTimer > 0) {
+      v.backupTimer -= dt;
+      v.speed = -7.5;
+      v.heading -= v.steer * 1.4 * dt;
+      v.vx = -Math.sin(v.heading) * v.speed;
+      v.vz = -Math.cos(v.heading) * v.speed;
+      v.x += v.vx * dt;
+      v.z += v.vz * dt;
+      this._resolveVehicleWorldSolid(v);
+      return;
+    }
+
+    const desiredH = Math.atan2(-dx, -dz);
+    let diff = desiredH - v.heading;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+
+    // Realistic speed-dependent turning limits (slows down for tight turns instead of circling!)
+    const absDiff = Math.abs(diff);
+    const maxSteer = THREE.MathUtils.lerp(0.62, 0.3, Math.min(1, Math.abs(v.speed) / 30));
+    v.steer += (THREE.MathUtils.clamp(diff, -maxSteer, maxSteer) - v.steer) * Math.min(1, dt * 6.5);
+
+    const turnRate = v.steer * v.spec.turnRate * Math.min(1, Math.abs(v.speed) / 3.2);
+    v.heading += turnRate * dt;
+
+    // Speed limit drops naturally as distance shrinks OR turn angle sharpens
+    const chaseTop = Math.min(v.spec.maxSpeed * 0.85, 22 + wantedLevel * 3.6);
+    const cornerLimit = absDiff > 0.85 ? 8.5 : (absDiff > 0.4 ? 16 : chaseTop);
+    const distLimit = dist < 32 ? Math.max(8, dist * 0.72) : chaseTop;
+    const targetSpd = Math.min(chaseTop, cornerLimit, distLimit);
+
+    if (v.speed > targetSpd + 1.5) {
+      v.braking = true;
+      v.speed = Math.max(targetSpd, v.speed - 24 * dt);
+    } else {
+      v.speed += (targetSpd - v.speed) * Math.min(1, dt * 3.2);
+    }
+
+    v.vx = -Math.sin(v.heading) * v.speed;
+    v.vz = -Math.cos(v.heading) * v.speed;
+    v.x += v.vx * dt;
+    v.z += v.vz * dt;
+
+    const wallHit = this._resolveVehicleWorldSolid(v);
+    if (wallHit > 3.5 || Math.abs(v.speed) < 1.6) {
+      v.stuckTimer += dt;
+      if (wallHit > 5.0 && dist > 30) {
+        v.backupTimer = 1.1;
+      }
+    } else {
+      v.stuckTimer = Math.max(0, v.stuckTimer - dt * 1.5);
+    }
+  }
+
+  _updateTrafficVehicle(v, dt, footPlayerPos, npcs) {
+    v.sirenOn = false;
+    if (v.driverMesh) v.driverMesh.visible = true;
+
+    const r = v.route;
+    const isHighway = Boolean(r && r.isHighway);
+
+    // Check 3D Traffic Lights (in city) + cars & crosswalk pedestrians ahead!
+    const redLight = !isHighway && this.world.trafficLights && this.world.trafficLights.shouldVehicleStop(v.x, v.z, v.heading);
+    const obstacle = this._hasTrafficObstacleAhead(v, footPlayerPos, npcs);
+
+    if (redLight || obstacle) {
+      v.braking = true;
+      v.speed = Math.max(0, v.speed - 24 * dt);
+      if (obstacle && !redLight && v.hornCd <= 0 && footPlayerPos && Math.hypot(v.x - footPlayerPos.x, v.z - footPlayerPos.z) < 22) {
+        v.hornCd = 5.0 + Math.random() * 4;
+        this.sound?.playHorn();
+      }
+    } else if (r) {
+      const targetSpd = isHighway ? 29.5 : 13.5; // ~106 km/h on mountain bridges & highways, ~48 km/h in town!
+      v.speed += (targetSpd - v.speed) * Math.min(1, dt * 2.8);
+      const step = v.speed * dt;
+      if (r.axis === 'x') {
+        v.heading = r.dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+        v.x += r.dir * step;
+        v.z += (r.lane - v.z) * Math.min(1, dt * 3.5);
+        if (r.dir > 0 && v.x > r.max) v.x = r.min;
+        if (r.dir < 0 && v.x < r.min) v.x = r.max;
+      } else {
+        v.heading = r.dir > 0 ? Math.PI : 0;
+        v.z += r.dir * step;
+        v.x += (r.lane - v.x) * Math.min(1, dt * 3.5);
+        if (r.dir > 0 && v.z > r.max) v.z = r.min;
+        if (r.dir < 0 && v.z < r.min) v.z = r.max;
+      }
+    }
+
+    v.vx = -Math.sin(v.heading) * v.speed;
+    v.vz = -Math.cos(v.heading) * v.speed;
+    if (!redLight && !obstacle) {
+      this._resolveVehicleWorldSolid(v);
+    }
+  }
+
+  update(dt, playerVehicle, input, playerPos, wantedLevel, isNight, weatherState = 'SERENO', wetness = 0, npcs = null) {
     const time = performance.now() * 0.008;
+    this.lastImpactIntensity = 0;
+
+    // Headlight beams ONLY at night, fog, or thunderstorm — crystal-clear daytime visibility!
+    const needHeadlights = isNight || weatherState === 'NEBBIA' || weatherState === 'TEMPORALE';
 
     for (const v of this.vehicles) {
-      // Headlight cones toggle at night
-      for (const c of v.cones) c.visible = isNight || v === playerVehicle;
+      v.hornCd = Math.max(0, v.hornCd - dt);
+      v.braking = false;
 
-      // Emergency strobes animation
+      for (const c of v.cones) c.visible = needHeadlights;
+
       if (v.strobes) {
         const active = v.sirenOn || (v.type === 'polizia' && wantedLevel > 0);
         const blink = Math.sin(time * 2.2) > 0;
-        v.strobes.matL.emissiveIntensity = active ? (blink ? 5.2 : 0.4) : 0.2;
-        v.strobes.matR.emissiveIntensity = active ? (!blink ? 5.2 : 0.4) : 0.2;
+        v.strobes.matL.emissiveIntensity = active ? (blink ? 4.8 : 0.35) : 0.15;
+        v.strobes.matR.emissiveIntensity = active ? (!blink ? 4.8 : 0.35) : 0.15;
       }
+
+      const fx = -Math.sin(v.heading);
+      const fz = -Math.cos(v.heading);
+      const rx = Math.cos(v.heading);
+      const rz = -Math.sin(v.heading);
 
       if (v === playerVehicle) {
-        const gas = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
-        const steerIn = (input.left ? 1 : 0) - (input.right ? 1 : 0);
-        const handbrake = input.jump;
+        if (v.driverMesh) v.driverMesh.visible = true;
+        if (v.spec.isAircraft) {
+          this._updateJetFlight(v, dt, input);
+        } else {
+          const gasIn = input.forward ? 1 : 0;
+          const brakeIn = input.backward ? 1 : 0;
+          const steerIn = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+          const handbrake = input.jump;
 
-        if (gas > 0) v.speed = Math.min(v.spec.maxSpeed, v.speed + v.spec.accel * dt);
-        else if (gas < 0) v.speed = Math.max(-v.spec.maxSpeed * 0.45, v.speed - v.spec.accel * 1.15 * dt);
-        else v.speed *= Math.pow(0.24, dt);
+          let vFwd = v.vx * fx + v.vz * fz;
+          let vLat = v.vx * rx + v.vz * rz;
 
-        if (handbrake) {
-          v.speed *= Math.pow(0.18, dt);
-        }
-
-        const targetSteer = steerIn * (handbrake ? 0.85 : 0.58);
-        v.steer += (targetSteer - v.steer) * Math.min(1, dt * 10);
-
-        const speedSign = v.speed >= 0 ? 1 : -1;
-        const turnRate = (Math.abs(v.speed) / (v.spec.maxSpeed * 0.55 + 4)) * (handbrake ? 2.55 : 1.9);
-        v.heading += v.steer * turnRate * speedSign * dt;
-
-        const vx = -Math.sin(v.heading) * v.speed;
-        const vz = -Math.cos(v.heading) * v.speed;
-        const nextX = v.x + vx * dt;
-        const nextZ = v.z + vz * dt;
-
-        // Building wall-sliding
-        const res = this.world.resolveWallCollision(nextX, nextZ, 1.55);
-        if (res.hit) v.speed *= 0.68;
-        v.x = res.x;
-        v.z = res.z;
-
-        // Body roll & pitch
-        const targetRoll = -v.steer * Math.min(1, Math.abs(v.speed) / 22) * 0.14;
-        const targetPitch = -gas * 0.045;
-        v.roll += (targetRoll - v.roll) * Math.min(1, dt * 8);
-        v.pitch += (targetPitch - v.pitch) * Math.min(1, dt * 8);
-
-        // Drift skidmarks
-        if (handbrake && Math.abs(v.speed) > 8) {
-          v.skidTimer += dt;
-          if (v.skidTimer > 0.05) {
-            v.skidTimer = 0;
-            this._dropSkid(v);
-            this.sound?.playDriftScreech();
+          let accelCmd = 0;
+          if (gasIn > 0) {
+            v.reverseWait = 0;
+            if (vFwd < -0.5) {
+              v.braking = true;
+              vFwd = Math.min(0, vFwd + v.spec.brakePower * dt);
+            } else {
+              const speedFrac = Math.min(1, Math.max(0, vFwd / v.spec.maxSpeed));
+              const effAccel = v.spec.accel * (1.0 - speedFrac * 0.42);
+              vFwd = Math.min(v.spec.maxSpeed, vFwd + effAccel * dt);
+              accelCmd = 1;
+            }
+          } else if (brakeIn > 0) {
+            if (vFwd > 0.65) {
+              v.braking = true;
+              const wetBrakeMult = 1.0 - wetness * 0.25;
+              vFwd = Math.max(0, vFwd - v.spec.brakePower * wetBrakeMult * dt);
+              v.reverseWait = 0.22;
+              accelCmd = -1;
+            } else {
+              if (v.reverseWait > 0) {
+                v.reverseWait -= dt;
+                vFwd *= Math.pow(0.05, dt);
+                v.braking = true;
+              } else {
+                vFwd = Math.max(-v.spec.maxSpeed * 0.42, vFwd - v.spec.accel * 0.72 * dt);
+                accelCmd = -0.6;
+              }
+            }
+          } else {
+            v.reverseWait = 0;
+            vFwd *= Math.pow(0.45, dt);
+            if (Math.abs(vFwd) < 0.08) vFwd = 0;
           }
+
+          if (handbrake) {
+            v.braking = true;
+            vFwd *= Math.pow(0.28, dt);
+          }
+
+          const absSpd = Math.abs(vFwd);
+          const speedNorm = Math.min(1, absSpd / 32);
+          const maxSteerAngle = THREE.MathUtils.lerp(0.68, 0.26, speedNorm) * (handbrake ? 1.25 : 1.0);
+          const steerSmooth = steerIn !== 0 ? 7.2 : 10.5;
+          v.steer += (steerIn * maxSteerAngle - v.steer) * Math.min(1, dt * steerSmooth);
+
+          const speedSign = vFwd >= -0.1 ? 1 : -1;
+          const turnFactor = Math.min(1, absSpd / 4.2);
+          const yawRate = v.steer * v.spec.turnRate * turnFactor * (handbrake ? 1.38 : 1.0) * speedSign;
+          v.heading += yawRate * dt;
+
+          const wetGrip = v.spec.grip * (1.0 - wetness * 0.44) * (handbrake ? 0.28 : 1.0);
+          vLat += vFwd * yawRate * 0.14 * dt;
+          vLat *= Math.exp(-wetGrip * dt);
+
+          const nfx = -Math.sin(v.heading), nfz = -Math.cos(v.heading);
+          const nrx = Math.cos(v.heading), nrz = -Math.sin(v.heading);
+          v.vx = nfx * vFwd + nrx * vLat;
+          v.vz = nfz * vFwd + nrz * vLat;
+          v.speed = vFwd;
+
+          v.x += v.vx * dt;
+          v.z += v.vz * dt;
+
+          const wallImpact = this._resolveVehicleWorldSolid(v);
+          if (wallImpact > 3.5) {
+            const norm = Math.min(1, wallImpact / 22);
+            this.lastImpactIntensity = Math.max(this.lastImpactIntensity, norm);
+            this.sound?.playCrash(norm);
+          }
+
+          const targetRoll = THREE.MathUtils.clamp(-v.steer * Math.min(1, absSpd / 18) * (1800 / v.spec.mass) * 0.16, -0.18, 0.18);
+          const targetPitch = THREE.MathUtils.clamp(-accelCmd * 0.055 + (v.braking ? 0.065 : 0), -0.09, 0.09);
+          v.roll += (targetRoll - v.roll) * Math.min(1, dt * 8.5);
+          v.pitch += (targetPitch - v.pitch) * Math.min(1, dt * 8.5);
+
+          if ((handbrake && absSpd > 7) || Math.abs(vLat) > 4.2) {
+            v.skidTimer += dt;
+            if (v.skidTimer > 0.055) {
+              v.skidTimer = 0;
+              this._dropSkid(v);
+              this.sound?.playDriftScreech();
+            }
+          }
+          this._updateGearbox(v);
         }
       } else if (v.ai) {
-        // Police chase when Wanted > 0
-        if (v.type === 'polizia' && wantedLevel > 0) {
-          v.sirenOn = true;
-          const dx = playerPos.x - v.x;
-          const dz = playerPos.z - v.z;
-          const dist = Math.hypot(dx, dz);
-          const desiredH = Math.atan2(-dx, -dz);
-          let diff = desiredH - v.heading;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          v.steer = THREE.MathUtils.clamp(diff, -0.55, 0.55);
-          v.heading += v.steer * 2.2 * dt;
-          v.speed = dist > 11 ? 22 + wantedLevel * 3.5 : 4;
-          const nx = v.x - Math.sin(v.heading) * v.speed * dt;
-          const nz = v.z - Math.cos(v.heading) * v.speed * dt;
-          const res = this.world.resolveWallCollision(nx, nz, 1.5);
-          v.x = res.x; v.z = res.z;
+        if (v.type === 'polizia') {
+          this._updatePoliceAI(v, dt, playerPos, playerVehicle, wantedLevel, npcs);
         } else {
-          v.sirenOn = false;
-          this._updateTrafficRoute(v, dt);
+          this._updateTrafficVehicle(v, dt, playerVehicle ? null : playerPos, npcs);
+        }
+      } else {
+        if (v.driverMesh) v.driverMesh.visible = false;
+        v.vx *= Math.exp(-3.6 * dt);
+        v.vz *= Math.exp(-3.6 * dt);
+        if (Math.hypot(v.vx, v.vz) > 0.06) {
+          v.x += v.vx * dt;
+          v.z += v.vz * dt;
+          v.speed = v.vx * fx + v.vz * fz;
+          this._resolveVehicleWorldSolid(v);
+        } else {
+          v.vx = 0; v.vz = 0; v.speed = 0;
         }
       }
 
-      // Terrain height & slope alignment
-      v.y = getTerrainHeight(v.x, v.z);
+      v.taillightMat.emissiveIntensity = v.braking ? 3.2 : (needHeadlights ? 1.5 : 0.45);
+    }
+
+    this._resolveVehicleToVehicleCollisions(playerVehicle);
+
+    // Terrain/Bridge elevation, airborne suspension & visual transforms
+    for (const v of this.vehicles) {
+      if (v.spec.isAircraft && v.airborne) {
+        v.root.position.set(v.x, v.y, v.z);
+        v.root.rotation.order = 'YXZ';
+        v.root.rotation.y = v.heading;
+        v.root.rotation.x = v.flightPitch;
+        v.root.rotation.z = v.flightRoll;
+        v.bodyGroup.position.y = 0;
+        v.bodyGroup.rotation.set(0, 0, 0);
+        continue;
+      }
+
+      const groundY = getTerrainHeight(v.x, v.z);
+      if (v.y > groundY + 0.05 || v.vy > 0.1) {
+        v.vy -= 19.5 * dt;
+        v.y += v.vy * dt;
+        if (v.y <= groundY) {
+          const landSpeed = Math.abs(v.vy);
+          v.y = groundY;
+          v.vy = 0;
+          v.suspVel -= Math.min(3.0, landSpeed * 0.35);
+          if (v === playerVehicle && landSpeed > 5.5) {
+            this.sound?.playCrash(Math.min(0.65, landSpeed * 0.06));
+          }
+        }
+      } else {
+        const prevY = v.y;
+        v.y = groundY;
+        const slopeRise = (groundY - prevY) / Math.max(0.01, dt);
+        if (v === playerVehicle && !v.spec.isAircraft && slopeRise > 3.5 && Math.abs(v.speed) > 24) {
+          v.vy = Math.min(5.2, slopeRise * 0.42);
+        }
+      }
+
+      const springForce = -v.suspOffset * v.spec.suspensionStiff - v.suspVel * 6.5;
+      v.suspVel += springForce * dt;
+      v.suspOffset = THREE.MathUtils.clamp(v.suspOffset + v.suspVel * dt, -0.22, 0.22);
+
       const normal = getTerrainNormal(v.x, v.z);
       const fwdX = -Math.sin(v.heading);
       const fwdZ = -Math.cos(v.heading);
@@ -566,33 +1463,27 @@ export class VehicleManager {
       v.root.position.set(v.x, v.y, v.z);
       v.root.rotation.order = 'YXZ';
       v.root.rotation.y = v.heading;
-      v.root.rotation.x = slopePitch + v.pitch;
-      v.root.rotation.z = slopeRoll + v.roll;
+      v.root.rotation.x = slopePitch;
+      v.root.rotation.z = slopeRoll;
 
-      // Rotate wheels & steer front axle
+      v.bodyGroup.position.y = v.suspOffset;
+      v.bodyGroup.rotation.x = v.pitch;
+      v.bodyGroup.rotation.z = v.roll;
+
       for (const w of v.wheels) w.rotation.x -= v.speed * dt * 2.1;
-      for (const p of v.frontPivots) p.rotation.y = v.steer * 0.7;
+      for (const p of v.frontPivots) p.rotation.y = v.steer * 0.72;
     }
-  }
 
-  _updateTrafficRoute(v, dt) {
-    const isHighway = v.route && v.route.startsWith('hw_');
-    v.speed = isHighway ? 28 : 13;
-    const step = v.speed * dt;
-    if (v.route === 'hw_n_up') {
-      v.heading = 0; v.z -= step; if (v.z < -510) v.z = -210;
-    } else if (v.route === 'hw_n_dn') {
-      v.heading = Math.PI; v.z += step; if (v.z > -210) v.z = -510;
-    } else if (v.route === 'hw_e_out') {
-      v.heading = -Math.PI / 2; v.x += step; if (v.x > 510) v.x = 210;
-    } else if (v.route === 'hw_e_in') {
-      v.heading = Math.PI / 2; v.x -= step; if (v.x < 210) v.x = 510;
-    } else if (v.route === 'metro_ns') {
-      v.heading = Math.PI; v.z += step; if (v.z > 190) v.z = -190;
-    } else if (v.route === 'metro_ns2') {
-      v.heading = 0; v.z -= step; if (v.z < -190) v.z = 190;
-    } else if (v.route === 'metro_ew') {
-      v.heading = Math.PI / 2; v.x -= step; if (v.x < -190) v.x = 190;
+    // 3D Collision Sparks
+    for (const sp of this.sparks) {
+      if (sp.ttl > 0) {
+        sp.ttl -= dt;
+        sp.vy -= 16 * dt;
+        sp.mesh.position.x += sp.vx * dt;
+        sp.mesh.position.y += sp.vy * dt;
+        sp.mesh.position.z += sp.vz * dt;
+        if (sp.ttl <= 0) sp.mesh.visible = false;
+      }
     }
   }
 }

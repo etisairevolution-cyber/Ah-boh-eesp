@@ -31,9 +31,14 @@ export class UiController {
     this.wantedEl = document.getElementById('wanted-stars');
     this.weaponEl = document.getElementById('weapon-label');
     this.speedoEl = document.getElementById('speedo');
+    this.crosshairEl = document.getElementById('crosshair');
     this.gpsBanner = document.getElementById('gps-banner');
     this.missionBanner = document.getElementById('mission-banner');
     this.toastBox = document.getElementById('toast-box');
+    this.npcDialogBox = document.getElementById('npc-dialogue-box');
+    this.npcSpeakerEl = document.getElementById('npc-speaker');
+    this.npcLineEl = document.getElementById('npc-line');
+    this.npcDialogTimer = null;
     this.promptBtn = document.getElementById('interact-prompt');
     this.promptLabel = document.getElementById('interact-label');
 
@@ -240,6 +245,8 @@ export class UiController {
     this.footActions.style.display = inCar ? 'none' : 'flex';
     this.carPedals.style.display = inCar ? 'flex' : 'none';
     this.speedoEl.style.display = inCar ? 'block' : 'none';
+    if (this.crosshairEl) this.crosshairEl.style.display = inCar ? 'none' : 'block';
+    if (inCar) this.promptBtn.style.display = 'none';
   }
 
   openModal(title, html, onMount = null, onClose = null) {
@@ -266,6 +273,18 @@ export class UiController {
     this.toastBox.classList.add('show');
     clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => this.toastBox.classList.remove('show'), 4200);
+  }
+
+  showNpcDialogue(speaker, line) {
+    if (!this.npcDialogBox) {
+      this.showToast(`${speaker}: "${line}"`);
+      return;
+    }
+    this.npcSpeakerEl.textContent = speaker;
+    this.npcLineEl.textContent = `"${line}"`;
+    this.npcDialogBox.classList.add('show');
+    clearTimeout(this.npcDialogTimer);
+    this.npcDialogTimer = setTimeout(() => this.npcDialogBox.classList.remove('show'), 5200);
   }
 
   // --- SHOP & ELEVATOR MODALS ---
@@ -434,8 +453,16 @@ export class UiController {
     this.weaponEl.textContent = `${wNames[wId] || wId} ${s.ammo[wId] || 0}`;
 
     if (this.game.playerVehicle) {
-      const kmh = Math.round(Math.abs(this.game.playerVehicle.speed) * 3.6);
-      this.speedoEl.textContent = `${kmh} km/h • ${this.game.playerVehicle.spec.label}`;
+      const pv = this.game.playerVehicle;
+      const kmh = Math.round(Math.abs(pv.speed) * 3.6);
+      if (pv.spec.isAircraft) {
+        const alt = pv.altitude || 0;
+        const mode = pv.airborne ? `VOLO • ALT ${alt}m` : 'PISTA (Spazio=Decollo)';
+        this.speedoEl.textContent = `✈ ${kmh} km/h • ${mode}`;
+      } else {
+        const gearLbl = pv.gear === 'R' ? 'R' : `M${pv.gear || 1}`;
+        this.speedoEl.textContent = `${kmh} km/h • ${gearLbl} • ${pv.spec.label}`;
+      }
     }
 
     if (this.game.world.gpsTarget) {
@@ -455,7 +482,7 @@ export class UiController {
       this.missionBanner.style.display = 'none';
     }
 
-    if (promptText && !this.isModalOpen && !this.game.phone.isOpen) {
+    if (promptText && !this.game.playerVehicle && !this.isModalOpen && !this.game.phone.isOpen) {
       this.promptBtn.style.display = 'flex';
       this.promptLabel.textContent = promptText;
     } else {
@@ -483,37 +510,49 @@ export class UiController {
     ctx.translate(cx, cy);
     ctx.rotate(yaw);
 
-    // Draw Metropoli grid + highways
+    // Draw Mediterranean Sea on South Coast
+    ctx.fillStyle = '#0c4a6e';
+    ctx.fillRect((-1300 - px) * scale, (650 - pz) * scale, 2600 * scale, 700 * scale);
+
+    // Draw Coastal Airport Runway
+    ctx.fillStyle = '#475569';
+    ctx.fillRect((-260 - px) * scale, (580 - pz) * scale, 440 * scale, 38 * scale);
+
+    // Draw Expanded Metropoli 10x10 grid
     ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 3;
-    for (let i = -3; i <= 3; i++) {
+    ctx.lineWidth = 2.6;
+    for (let i = -5; i <= 5; i++) {
       const p = i * 66;
       ctx.beginPath();
-      ctx.moveTo((p - px) * scale, (-205 - pz) * scale);
-      ctx.lineTo((p - px) * scale, (205 - pz) * scale);
+      ctx.moveTo((p - px) * scale, (-335 - pz) * scale);
+      ctx.lineTo((p - px) * scale, (335 - pz) * scale);
       ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo((-205 - px) * scale, (p - pz) * scale);
-      ctx.lineTo((205 - px) * scale, (p - pz) * scale);
+      ctx.moveTo((-335 - px) * scale, (p - pz) * scale);
+      ctx.lineTo((335 - px) * scale, (p - pz) * scale);
       ctx.stroke();
     }
-    // Highways in amber
+    // High Mountain Viaducts & Airport Highway in amber
     ctx.strokeStyle = '#f59e0b';
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 3.8;
     ctx.beginPath();
-    ctx.moveTo((0 - px) * scale, (-205 - pz) * scale);
-    ctx.lineTo((0 - px) * scale, (-560 - pz) * scale);
+    ctx.moveTo((0 - px) * scale, (-335 - pz) * scale);
+    ctx.lineTo((0 - px) * scale, (-880 - pz) * scale);
     ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo((205 - px) * scale, (0 - pz) * scale);
-    ctx.lineTo((560 - px) * scale, (0 - pz) * scale);
+    ctx.moveTo((335 - px) * scale, (0 - pz) * scale);
+    ctx.lineTo((940 - px) * scale, (0 - pz) * scale);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo((-66 - px) * scale, (335 - pz) * scale);
+    ctx.lineTo((-66 - px) * scale, (545 - pz) * scale);
     ctx.stroke();
 
     // Enterable landmark dots
     for (const b of this.game.world.buildings) {
       const rx = (b.entryX - px) * scale;
       const rz = (b.entryZ - pz) * scale;
-      if (rx * rx + rz * rz > 9000) continue;
+      if (rx * rx + rz * rz > 9500) continue;
       ctx.fillStyle = b.neonColor || '#38bdf8';
       ctx.fillRect(rx - 2.5, rz - 2.5, 5, 5);
     }

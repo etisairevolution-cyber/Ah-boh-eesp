@@ -74,8 +74,10 @@ export class SmartphoneController {
         x: b.entryX,
         z: b.entryZ
       })),
-      { name: 'Città di Valverde (Nord)', city: 'Valverde', x: 0, z: -555 },
-      { name: 'Città di Pietralta (Est)', city: 'Pietralta', x: 555, z: 0 }
+      { name: 'Aeroporto & Pista Jet Costiero', city: 'Costa Sud', x: -175, z: 598 },
+      { name: 'Viadotto delle Due Montagne (A4)', city: 'Montagne Est', x: 585, z: 0 },
+      { name: 'Città di Valverde (Nord)', city: 'Valverde', x: 0, z: -860 },
+      { name: 'Città di Pietralta (Est)', city: 'Pietralta', x: 925, z: 0 }
     ];
 
     this.bodyEl.innerHTML = `
@@ -236,9 +238,10 @@ export class SmartphoneController {
         </div>
         <div class="ui-card">
           <h4>🚕 Taxi Rapido (€45)</h4>
-          <p>Viaggio rapido istantaneo tra le 3 città della regione:</p>
+          <p>Viaggio rapido istantaneo verso città, aeroporto e montagne:</p>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button class="ui-btn secondary" data-taxi="metro">Metropoli</button>
+            <button class="ui-btn secondary" data-taxi="airport">✈ Aeroporto</button>
             <button class="ui-btn secondary" data-taxi="valverde">Valverde</button>
             <button class="ui-btn secondary" data-taxi="pietralta">Pietralta</button>
           </div>
@@ -273,8 +276,9 @@ export class SmartphoneController {
           if (this.game.interiors.isIndoors()) this.game.interiors.clearInterior();
           this.game.playerVehicle = null;
           if (dest === 'metro') { this.game.player.x = 0; this.game.player.z = 14; }
-          if (dest === 'valverde') { this.game.player.x = 0; this.game.player.z = -552; }
-          if (dest === 'pietralta') { this.game.player.x = 552; this.game.player.z = 0; }
+          if (dest === 'airport') { this.game.player.x = -66; this.game.player.z = 442; }
+          if (dest === 'valverde') { this.game.player.x = 0; this.game.player.z = -855; }
+          if (dest === 'pietralta') { this.game.player.x = 922; this.game.player.z = 0; }
           this.game.weather.advanceMinutes(35);
           this.game.ui.showToast(`Arrivato in Taxi a ${dest.toUpperCase()}!`);
           this.close();
