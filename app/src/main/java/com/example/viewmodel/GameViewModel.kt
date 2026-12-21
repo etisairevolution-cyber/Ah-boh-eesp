@@ -42,7 +42,7 @@ class GameViewModel(
         viewModelScope.launch {
             val loaded = repository.loadOrCreatePrimarySave()
             _activeSaveJson.value = loaded.stateJson
-            _syncBadge.value = SaveBadgeState.SAVED
+            _syncBadge.value = SaveBadgeState.IDLE
         }
     }
 
@@ -69,7 +69,7 @@ class GameViewModel(
             val fresh = repository.resetPrimarySave()
             _activeSaveJson.value = fresh.stateJson
             _syncBadge.value = SaveBadgeState.SAVED
-            _statusBanner.value = "Nuova partita avviata al 01/01/2023 - 13:24"
+            _statusBanner.value = "Nuova partita avviata"
             onResetReady(fresh.stateJson)
         }
     }

@@ -1,6 +1,6 @@
 {
   "name": "Nuova Vita: Metropoli",
-  "description": "Gioco 3D open-world action-crime e life-simulation in terza persona con motore PBR/Bloom, 3 città, carriere giocabili, interni con ascensori 3D e salvataggio cloud.",
+  "description": "Gioco 3D open-world e life-simulation con 3 città, mare navigabile, aeroporto con 4 velivoli e volo guidato, case acquistabili, carriere, radio e salvataggio locale.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -18,7 +18,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.LocalSaveRepository
-import com.example.data.MetropoliDatabase
 import com.example.ui.GameHostScreen
 import com.example.ui.TitleScreen
 import com.example.ui.theme.MyApplicationTheme
@@ -55,7 +54,7 @@ class MainActivity : ComponentActivity() {
 fun MetropoliAppRoot() {
     val appContext = LocalContext.current.applicationContext
     val repository = remember {
-        LocalSaveRepository(MetropoliDatabase.getInstance(appContext).gameSaveDao())
+        LocalSaveRepository(appContext)
     }
     val gameViewModel: GameViewModel = viewModel(
         factory = viewModelFactory {

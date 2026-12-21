@@ -1,8 +1,10 @@
 import * as THREE from 'three';
-import { getSurfaceHeight, getTerrainHeight } from './world.js';
+import { getSurfaceHeight, getTerrainHeight, getSurfaceType } from './world.js';
+import { SEA_LEVEL, waterHeight, LIDO_DOCK_POS, getIslandSignedDistance } from './world_flora.js';
+import { buildAmbientHelicopterMesh } from './world_landmarks.js';
 
-// High-Poly Vehicle & Aircraft specifications with realistic physical parameters
-const VEHICLE_SPECS = {
+// High-Poly Vehicle, Boat, Helicopter & Aircraft specifications with realistic physical parameters
+export const VEHICLE_SPECS = {
   berlina: {
     label: 'Berlina Italiana',
     width: 1.98, length: 4.55, maxSpeed: 37, accel: 15.8, brakePower: 29,
@@ -50,14 +52,57 @@ const VEHICLE_SPECS = {
     width: 2.46, length: 6.45, maxSpeed: 28, accel: 11.0, brakePower: 19,
     mass: 5600, grip: 6.7, turnRate: 1.4, suspensionStiff: 11, camH: 3.9, camDist: 10.8,
     color: 0x65a30d, isGarbageTruck: true,
-    profile: [[-3.12, 0.52], [-3.06, 1.86], [-1.76, 2.46], [-1.42, 2.46], [-1.36, 1.2], [3.06, 2.66], [3.16, 0.52]]
+    // Fixed rectangular closed cargo box profile (no diagonal gap!)
+    profile: [[-3.12, 0.52], [-3.06, 1.86], [-1.76, 2.46], [-1.42, 2.46], [-1.36, 1.2], [-1.36, 2.66], [3.06, 2.66], [3.16, 0.52]]
+  },
+  scooter: {
+    label: 'Scooter Isola 150',
+    width: 0.92, length: 2.05, maxSpeed: 31, accel: 17.5, brakePower: 28,
+    mass: 210, grip: 9.8, turnRate: 2.85, suspensionStiff: 22, camH: 2.0, camDist: 5.6,
+    color: 0xf59e0b, isScooter: true,
+    profile: [[-0.9, 0.3], [0.9, 0.3], [0.9, 1.0], [-0.9, 1.0]]
+  },
+  boat: {
+    label: 'Motoscafo Costiero',
+    width: 2.55, length: 6.8, maxSpeed: 25, accel: 12.5, brakePower: 14,
+    mass: 1650, grip: 4.2, turnRate: 1.75, suspensionStiff: 10, camH: 3.2, camDist: 11.2,
+    color: 0xf8fafc, isBoat: true,
+    profile: [[-3.0, 0.3], [3.0, 0.3], [3.0, 1.2], [-3.0, 1.2]]
   },
   jet: {
     label: 'Jet Privato Coastal',
-    width: 3.6, length: 11.5, maxSpeed: 76, accel: 26.0, brakePower: 28,
-    mass: 4800, grip: 8.0, turnRate: 1.45, suspensionStiff: 20, camH: 4.4, camDist: 15.5,
-    color: 0xf8fafc, isAircraft: true,
+    width: 3.6, length: 11.5, maxSpeed: 80.5, accel: 26.0, brakePower: 28,
+    mass: 4800, grip: 8.0, turnRate: 1.45, suspensionStiff: 20, camH: 4.4, camDist: 16.0,
+    color: 0xf8fafc, isAircraft: true, liftMinKmh: 125, stallKmh: 115, engineSound: 'jet',
     profile: [[-2.0, 0.5], [2.0, 0.5], [2.0, 1.5], [-2.0, 1.5]]
+  },
+  seaplane: {
+    label: 'Idrovolante Costiero',
+    width: 3.4, length: 10.2, maxSpeed: 54, accel: 21.0, brakePower: 24,
+    mass: 2800, grip: 7.5, turnRate: 1.65, suspensionStiff: 18, camH: 4.1, camDist: 14.8,
+    color: 0xfacc15, isAircraft: true, isAmphibious: true, liftMinKmh: 95, stallKmh: 82, engineSound: 'prop',
+    profile: [[-2.0, 0.5], [2.0, 0.5], [2.0, 1.5], [-2.0, 1.5]]
+  },
+  boeing: {
+    label: 'Boeing di Linea 737',
+    width: 5.2, length: 22.0, maxSpeed: 94.4, accel: 24.0, brakePower: 24,
+    mass: 28000, grip: 7.0, turnRate: 1.05, suspensionStiff: 18, camH: 6.4, camDist: 25.0,
+    color: 0xf8fafc, isAircraft: true, liftMinKmh: 145, stallKmh: 130, engineSound: 'boeing',
+    profile: [[-4.0, 0.5], [4.0, 0.5], [4.0, 2.5], [-4.0, 2.5]]
+  },
+  touring_plane: {
+    label: 'Aereo da Turismo',
+    width: 3.0, length: 8.8, maxSpeed: 48, accel: 19.0, brakePower: 24,
+    mass: 1450, grip: 8.2, turnRate: 1.85, suspensionStiff: 20, camH: 3.6, camDist: 13.0,
+    color: 0xef4444, isAircraft: true, liftMinKmh: 78, stallKmh: 68, engineSound: 'prop',
+    profile: [[-1.8, 0.4], [1.8, 0.4], [1.8, 1.4], [-1.8, 1.4]]
+  },
+  helicopter: {
+    label: 'Elicottero Executive',
+    width: 3.2, length: 9.2, maxSpeed: 44, accel: 18.0, brakePower: 20,
+    mass: 2900, grip: 6.0, turnRate: 1.9, suspensionStiff: 18, camH: 4.5, camDist: 14.5,
+    color: 0x0f172a, isAircraft: true, isHelicopter: true, engineSound: 'heli',
+    profile: [[-1.8, 0.4], [1.8, 0.4], [1.8, 1.8], [-1.8, 1.8]]
   }
 };
 
@@ -257,20 +302,22 @@ function buildHighPolyPrivateJetMesh() {
   hStab.position.set(0, 4.25, 5.65);
   bodyGroup.add(vFin, hStab);
 
-  // Tricycle landing gear wheels
+  // Retractable tricycle landing gear group
+  const gearGroup = new THREE.Group();
+  root.add(gearGroup);
   const wheels = [];
   const frontPivots = [];
   const gearPos = [[0, 0.42, -4.2, true], [-1.55, 0.42, 1.2, false], [1.55, 0.42, 1.2, false]];
   for (const [gx, gy, gz, isFront] of gearPos) {
     const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.9, 8), _chromeMat);
     strut.position.set(gx, 0.85, gz);
-    bodyGroup.add(strut);
+    gearGroup.add(strut);
     const piv = new THREE.Group();
     piv.position.set(gx, gy, gz);
     const wMesh = createHighPolyWheel();
     wMesh.scale.setScalar(0.75);
     piv.add(wMesh);
-    root.add(piv);
+    gearGroup.add(piv);
     wheels.push(wMesh);
     if (isFront) frontPivots.push(piv);
   }
@@ -281,11 +328,275 @@ function buildHighPolyPrivateJetMesh() {
   bodyGroup.add(driverMesh);
   const contactShadow = attachContactShadow(root, 12.6, 13.5, 0.48);
 
+  return { root, bodyGroup, gearGroup, wheels, frontPivots, cones: [], strobes: null, taillightMat, driverMesh, contactShadow, spec };
+}
+
+// Flyable Amphibious Coastal Seaplane (Idrovolante #210)
+function buildSeaplaneMesh(overrideColor = null) {
+  const spec = VEHICLE_SPECS.seaplane;
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+  const mainMat = new THREE.MeshPhysicalMaterial({ color: overrideColor || spec.color, metalness: 0.25, roughness: 0.25, clearcoat: 0.85 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.35 });
+  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.32 });
+
+  const fuse = new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.56, 8.2, 16), mainMat);
+  fuse.rotation.x = Math.PI / 2; fuse.position.y = 1.95;
+  const nose = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.78, 1.6, 16), accentMat);
+  nose.rotation.x = Math.PI / 2; nose.position.set(0, 1.95, -4.9);
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.72, 2.6), _glassMat);
+  cabin.position.set(0, 2.38, -1.4);
+  const highWing = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.24, 1.85), whiteMat);
+  highWing.position.set(0, 2.86, -0.8);
+  const vFin = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.2, 1.45), accentMat);
+  vFin.position.set(0, 3.05, 4.1);
+  const hStab = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.14, 0.9), whiteMat);
+  hStab.position.set(0, 2.55, 4.3);
+  bodyGroup.add(fuse, nose, cabin, highWing, vFin, hStab);
+
+  // Twin amphibious floats (pontoons) + struts
+  for (const sx of [-1.45, 1.45]) {
+    const flt = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.56, 6.2), whiteMat);
+    flt.position.set(sx, 0.42, -0.4);
+    const bow = new THREE.Mesh(new THREE.ConeGeometry(0.38, 1.3, 8), accentMat);
+    bow.rotation.x = -Math.PI / 2; bow.position.set(sx, 0.46, -4.1);
+    const st1 = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.4, 6), _chromeMat);
+    st1.position.set(sx * 0.75, 1.18, -1.6); st1.rotation.z = sx > 0 ? 0.25 : -0.25;
+    const st2 = st1.clone(); st2.position.z = 1.1;
+    bodyGroup.add(flt, bow, st1, st2);
+  }
+  // Spinning front propeller
+  const propeller = new THREE.Group();
+  propeller.position.set(0, 1.95, -5.78);
+  const pb1 = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.16, 0.06), _bumperMat);
+  const pb2 = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.3, 0.06), _bumperMat);
+  propeller.add(pb1, pb2);
+  bodyGroup.add(propeller);
+
+  const gearGroup = new THREE.Group();
+  root.add(gearGroup);
+  const wheels = [];
+  for (const [gx, gz] of [[-1.45, -1.8], [1.45, -1.8], [-1.45, 1.4], [1.45, 1.4]]) {
+    const w = createHighPolyWheel();
+    w.scale.setScalar(0.55);
+    w.position.set(gx, 0.24, gz);
+    gearGroup.add(w);
+    wheels.push(w);
+  }
+  const taillightMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff2222, emissiveIntensity: 0.35 });
+  const driverMesh = createSeatedDriverMesh(false);
+  driverMesh.position.set(0, 1.75, -1.5);
+  bodyGroup.add(driverMesh);
+  const contactShadow = attachContactShadow(root, 10.5, 10.5, 0.42);
+  return { root, bodyGroup, gearGroup, propeller, wheels, frontPivots: [], cones: [], strobes: null, taillightMat, driverMesh, contactShadow, spec };
+}
+
+// Flyable Boeing Commercial Airliner (#211)
+function buildPlayableBoeingMesh(overrideColor = null) {
+  const spec = VEHICLE_SPECS.boeing;
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+  const whiteMat = new THREE.MeshPhysicalMaterial({ color: 0xf8fafc, metalness: 0.26, roughness: 0.2, clearcoat: 0.9 });
+  const accentMat = new THREE.MeshPhysicalMaterial({ color: overrideColor || 0x0284c7, metalness: 0.35, roughness: 0.24, clearcoat: 0.85 });
+  const metalMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.22 });
+
+  const fuse = new THREE.Mesh(new THREE.CylinderGeometry(1.65, 1.65, 17.5, 18), whiteMat);
+  fuse.rotation.x = Math.PI / 2; fuse.position.y = 2.6;
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(1.65, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2), whiteMat);
+  nose.rotation.x = -Math.PI / 2; nose.scale.set(1, 1.9, 1); nose.position.set(0, 2.6, -8.7);
+  const tailCone = new THREE.Mesh(new THREE.ConeGeometry(1.65, 5.4, 16), accentMat);
+  tailCone.rotation.x = Math.PI / 2; tailCone.position.set(0, 2.8, 11.4);
+  const cockpit = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.72, 2.0), _glassMat);
+  cockpit.position.set(0, 3.25, -9.2);
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(22.5, 0.32, 3.4), metalMat);
+  wing.position.set(0, 2.15, -0.2);
+  const vFin = new THREE.Mesh(new THREE.BoxGeometry(0.28, 4.8, 3.4), accentMat);
+  vFin.position.set(0, 5.4, 10.6); vFin.rotation.x = -0.28;
+  const hStab = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.22, 2.0), metalMat);
+  hStab.position.set(0, 3.2, 11.0);
+  bodyGroup.add(fuse, nose, tailCone, cockpit, wing, vFin, hStab);
+
+  for (const sx of [-4.8, 4.8]) {
+    const nac = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.7, 2.8, 14), accentMat);
+    nac.rotation.x = Math.PI / 2; nac.position.set(sx, 1.38, -1.2);
+    bodyGroup.add(nac);
+  }
+  const gearGroup = new THREE.Group();
+  root.add(gearGroup);
+  const wheels = [];
+  for (const [gx, gz] of [[0, -7.8], [-2.8, 0.8], [2.8, 0.8]]) {
+    const st = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 1.4, 8), _chromeMat);
+    st.position.set(gx, 1.0, gz);
+    const w = createHighPolyWheel();
+    w.position.set(gx, 0.43, gz);
+    gearGroup.add(st, w);
+    wheels.push(w);
+  }
+  const taillightMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff2222, emissiveIntensity: 0.4 });
+  const driverMesh = createSeatedDriverMesh(false);
+  driverMesh.position.set(0, 2.6, -8.8);
+  bodyGroup.add(driverMesh);
+  const contactShadow = attachContactShadow(root, 18.0, 20.0, 0.46);
+  return { root, bodyGroup, gearGroup, wheels, frontPivots: [], cones: [], strobes: null, taillightMat, driverMesh, contactShadow, spec };
+}
+
+// Flyable Light Touring Propeller Plane (Aereo da Turismo #212)
+function buildTouringPlaneMesh(overrideColor = null) {
+  const spec = VEHICLE_SPECS.touring_plane;
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+  const whiteMat = new THREE.MeshPhysicalMaterial({ color: 0xf8fafc, metalness: 0.2, roughness: 0.26, clearcoat: 0.8 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: overrideColor || spec.color, roughness: 0.35 });
+
+  const fuse = new THREE.Mesh(new THREE.BoxGeometry(1.38, 1.32, 6.8), whiteMat);
+  fuse.position.set(0, 1.32, 0);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.26, 6.4), accentMat);
+  stripe.position.set(0, 1.24, 0.1);
+  const cowl = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.68, 1.5, 14), accentMat);
+  cowl.rotation.x = Math.PI / 2; cowl.position.set(0, 1.32, -4.1);
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.62, 2.2), _glassMat);
+  cabin.position.set(0, 1.72, -1.0);
+  const highWing = new THREE.Mesh(new THREE.BoxGeometry(10.8, 0.18, 1.65), whiteMat);
+  highWing.position.set(0, 2.15, -0.7);
+  const vFin = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.85, 1.25), accentMat);
+  vFin.position.set(0, 2.25, 3.2);
+  const hStab = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.12, 0.82), whiteMat);
+  hStab.position.set(0, 1.68, 3.4);
+  bodyGroup.add(fuse, stripe, cowl, cabin, highWing, vFin, hStab);
+
+  const propeller = new THREE.Group();
+  propeller.position.set(0, 1.32, -4.92);
+  propeller.add(new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.14, 0.05), _bumperMat));
+  propeller.add(new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.1, 0.05), _bumperMat));
+  bodyGroup.add(propeller);
+
+  const wheels = [];
+  for (const [gx, gz] of [[0, -3.2], [-1.35, -0.3], [1.35, -0.3]]) {
+    const st = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.72, 6), _chromeMat);
+    st.position.set(gx, 0.65, gz);
+    const w = createHighPolyWheel();
+    w.scale.setScalar(0.65); w.position.set(gx, 0.30, gz);
+    bodyGroup.add(st); root.add(w); wheels.push(w);
+  }
+  const taillightMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff2222, emissiveIntensity: 0.35 });
+  const driverMesh = createSeatedDriverMesh(false);
+  driverMesh.position.set(0, 1.15, -1.0);
+  bodyGroup.add(driverMesh);
+  const contactShadow = attachContactShadow(root, 9.2, 8.8, 0.44);
+  return { root, bodyGroup, propeller, wheels, frontPivots: [], cones: [], strobes: null, taillightMat, driverMesh, contactShadow, spec };
+}
+
+// Flyable Executive / Police Helicopter (#191)
+function buildPlayableHelicopterMesh(overrideColor = null) {
+  const spec = VEHICLE_SPECS.helicopter;
+  const hm = buildAmbientHelicopterMesh(overrideColor || spec.color, 0xf59e0b);
+  const bodyGroup = new THREE.Group();
+  bodyGroup.add(hm.root);
+  const root = new THREE.Group();
+  root.add(bodyGroup);
+  const taillightMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff2222, emissiveIntensity: 0.4 });
+  const driverMesh = createSeatedDriverMesh(false);
+  driverMesh.position.set(0, 1.1, -1.3);
+  bodyGroup.add(driverMesh);
+  const contactShadow = attachContactShadow(root, 6.2, 8.0, 0.45);
+  return {
+    root, bodyGroup, mainRotor: hm.mainRotor, tailRotor: hm.tailRotor,
+    wheels: [], frontPivots: [], cones: [], strobes: null, taillightMat, driverMesh, contactShadow, spec
+  };
+}
+
+// Coastal Speedboat (Motoscafo Costiero #100, #101, #102)
+function buildBoatMesh(overrideColor = null) {
+  const spec = VEHICLE_SPECS.boat;
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+  const hullMat = new THREE.MeshPhysicalMaterial({ color: overrideColor || 0xf8fafc, metalness: 0.15, roughness: 0.22, clearcoat: 0.9 });
+  const stripeMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.3 });
+  const deckMat = new THREE.MeshStandardMaterial({ color: 0xd6bfa2, roughness: 0.72 });
+
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.95, 5.2), hullMat);
+  hull.position.set(0, 0.55, 0.4);
+  const bow = new THREE.Mesh(new THREE.ConeGeometry(1.68, 2.5, 4), hullMat);
+  bow.rotation.x = -Math.PI / 2; bow.rotation.z = Math.PI / 4;
+  bow.scale.set(1.0, 1.0, 0.52); bow.position.set(0, 0.58, -3.45);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.46, 0.22, 5.1), stripeMat);
+  stripe.position.set(0, 0.82, 0.4);
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.12, 4.4), deckMat);
+  deck.position.set(0, 1.04, 0.45);
+  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.62, 0.16), _glassMat);
+  windshield.position.set(0, 1.38, -0.85); windshield.rotation.x = -0.35;
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.48, 0.65), stripeMat);
+  seat.position.set(0, 1.24, 1.5);
+  bodyGroup.add(hull, bow, stripe, deck, windshield, seat);
+
+  // Twin rear outboard engines
+  for (const sx of [-0.52, 0.52]) {
+    const ob = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.95, 0.52), _bumperMat);
+    ob.position.set(sx, 0.92, 3.22);
+    bodyGroup.add(ob);
+  }
+  const taillightMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff2222, emissiveIntensity: 0.3 });
+  const driverMesh = createSeatedDriverMesh(false);
+  driverMesh.position.set(-0.32, 1.15, 0.15);
+  bodyGroup.add(driverMesh);
+  return { root, bodyGroup, wheels: [], frontPivots: [], cones: [], strobes: null, taillightMat, driverMesh, contactShadow: null, spec };
+}
+
+// Island Scooter 150 (#192)
+function buildScooterMesh(overrideColor = null) {
+  const spec = VEHICLE_SPECS.scooter;
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+  const paintMat = new THREE.MeshPhysicalMaterial({ color: overrideColor || spec.color, metalness: 0.35, roughness: 0.25, clearcoat: 0.85 });
+  const seatMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72 });
+
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.52, 1.35), paintMat);
+  frame.position.set(0, 0.54, 0.1);
+  const shield = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.82, 0.22), paintMat);
+  shield.position.set(0, 0.82, -0.66); shield.rotation.x = -0.18;
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.18, 0.78), seatMat);
+  seat.position.set(0, 0.88, 0.25);
+  const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.78, 8), _chromeMat);
+  bar.rotation.z = Math.PI / 2; bar.position.set(0, 1.24, -0.62);
+  const hl = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), _headlightMat);
+  hl.position.set(0, 1.18, -0.76);
+  const taillightMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, emissive: 0xff2438, emissiveIntensity: 0.4 });
+  const tl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.08), taillightMat);
+  tl.position.set(0, 0.78, 0.82);
+  bodyGroup.add(frame, shield, seat, bar, hl, tl);
+
+  const wheels = [];
+  const frontPivots = [];
+  for (const [wz, isF] of [[-0.72, true], [0.68, false]]) {
+    const piv = new THREE.Group();
+    piv.position.set(0, 0.30, wz);
+    const w = createHighPolyWheel();
+    w.scale.set(0.55, 0.72, 0.72);
+    piv.add(w);
+    root.add(piv);
+    wheels.push(w);
+    if (isF) frontPivots.push(piv);
+  }
+  const driverMesh = createSeatedDriverMesh(false);
+  driverMesh.position.set(0, 0.88, 0.1);
+  bodyGroup.add(driverMesh);
+  const contactShadow = attachContactShadow(root, 1.1, 2.2, 0.45);
   return { root, bodyGroup, wheels, frontPivots, cones: [], strobes: null, taillightMat, driverMesh, contactShadow, spec };
 }
 
 export function buildSculptedVehicleMesh(type, overrideColor = null) {
   if (type === 'jet') return buildHighPolyPrivateJetMesh();
+  if (type === 'seaplane') return buildSeaplaneMesh(overrideColor);
+  if (type === 'boeing') return buildPlayableBoeingMesh(overrideColor);
+  if (type === 'touring_plane') return buildTouringPlaneMesh(overrideColor);
+  if (type === 'helicopter') return buildPlayableHelicopterMesh(overrideColor);
+  if (type === 'boat') return buildBoatMesh(overrideColor);
+  if (type === 'scooter') return buildScooterMesh(overrideColor);
 
   const spec = VEHICLE_SPECS[type] || VEHICLE_SPECS.berlina;
   const root = new THREE.Group();
@@ -618,10 +929,28 @@ export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a
     setShirtColor(hex) {
       shirtMat.color.set(hex);
     },
-    animate(dt, speed, aiming, fallen, talking = false) {
+    animate(dt, speed, aiming, fallen, talking = false, swimState = 'none') {
       if (fallen) {
         pelvis.rotation.x = THREE.MathUtils.lerp(pelvis.rotation.x, -Math.PI / 2, Math.min(1, dt * 8));
         pelvis.position.y = THREE.MathUtils.lerp(pelvis.position.y, 0.22, Math.min(1, dt * 8));
+        return;
+      }
+      if (swimState === 'underwater' || swimState === 'surface') {
+        const isUnder = swimState === 'underwater';
+        // Distinct underwater horizontal posture (pitch = 1.48 rad) & slower kick vs surface stroke (#117)
+        const targetPitch = isUnder ? 1.48 : 0.78;
+        pelvis.rotation.x = THREE.MathUtils.lerp(pelvis.rotation.x, targetPitch, Math.min(1, dt * 7));
+        pelvis.position.y = THREE.MathUtils.lerp(pelvis.position.y, isUnder ? 0.62 : 0.78, Math.min(1, dt * 7));
+        phase += dt * (isUnder ? (2.6 + speed * 0.55) : (4.2 + speed * 0.85));
+        const kick = isUnder ? 0.36 : 0.52;
+        legL.hip.rotation.x = Math.sin(phase) * kick;
+        legR.hip.rotation.x = -Math.sin(phase) * kick;
+        legL.knee.rotation.x = 0.25;
+        legR.knee.rotation.x = 0.25;
+        armL.shoulder.rotation.x = (isUnder ? 1.15 : 0.85) + Math.sin(phase) * (isUnder ? 0.42 : 0.72);
+        armR.shoulder.rotation.x = (isUnder ? 1.15 : 0.85) - Math.sin(phase) * (isUnder ? 0.42 : 0.72);
+        armL.elbow.rotation.x = -0.35;
+        armR.elbow.rotation.x = -0.35;
         return;
       }
       pelvis.rotation.x = THREE.MathUtils.lerp(pelvis.rotation.x, 0, Math.min(1, dt * 10));
@@ -674,12 +1003,13 @@ export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a
 }
 
 export class VehicleManager {
-  constructor(scene, world, sound, onPoliceDismount = null, onJetCrash = null) {
+  constructor(scene, world, sound, onPoliceDismount = null, onJetCrash = null, onTollSmash = null) {
     this.scene = scene;
     this.world = world;
     this.sound = sound;
     this.onPoliceDismount = onPoliceDismount;
     this.onJetCrash = onJetCrash;
+    this.onTollSmash = onTollSmash;
     this.vehicles = [];
     this.skidMarks = [];
     this.skidIndex = 0;
@@ -687,6 +1017,8 @@ export class VehicleManager {
     this.sparkIndex = 0;
     this.smokePuffs = [];
     this.smokeIndex = 0;
+    this.bowSprays = []; // 12 recycled lateral bow spray particles for speedboat (#101)
+    this.bowSprayIndex = 0;
     this.explosionParticles = [];
     this.explosionFlashLight = null;
     this.explosionFlashTimer = 0;
@@ -697,6 +1029,7 @@ export class VehicleManager {
     this._initSkidPool();
     this._initSparkPool();
     this._initSmokePool();
+    this._initBowSprayPool();
     this._initExplosionPool();
     this._spawnInitialFleet();
   }
@@ -749,6 +1082,35 @@ export class VehicleManager {
       spr.visible = false;
       this.scene.add(spr);
       this.smokePuffs.push({ spr, mat, vx: 0, vy: 0, vz: 0, ttl: 0, maxTtl: 0.55, size: 0.55 });
+    }
+  }
+
+  _initBowSprayPool() {
+    // 12 recycled lightweight lateral bow spray particles for planing speedboat (#101)
+    const geo = new THREE.SphereGeometry(0.24, 6, 5);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.72, depthWrite: false });
+    for (let i = 0; i < 12; i++) {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.bowSprays.push({ mesh, vx: 0, vy: 0, vz: 0, ttl: 0, maxTtl: 0.45 });
+    }
+  }
+
+  _emitBowSpray(v) {
+    const fx = -Math.sin(v.heading), fz = -Math.cos(v.heading);
+    const rx = Math.cos(v.heading), rz = -Math.sin(v.heading);
+    for (const side of [-1, 1]) {
+      const p = this.bowSprays[this.bowSprayIndex];
+      this.bowSprayIndex = (this.bowSprayIndex + 1) % this.bowSprays.length;
+      p.mesh.position.set(v.x + fx * 2.1 + rx * side * 1.15, v.y + 0.35, v.z + fz * 2.1 + rz * side * 1.15);
+      p.vx = rx * side * (2.8 + Math.random() * 1.8) - fx * 1.5;
+      p.vy = 1.6 + Math.random() * 1.2;
+      p.vz = rz * side * (2.8 + Math.random() * 1.8) - fz * 1.5;
+      p.maxTtl = 0.38 + Math.random() * 0.16;
+      p.ttl = p.maxTtl;
+      p.mesh.scale.setScalar(0.8);
+      p.mesh.visible = true;
     }
   }
 
@@ -882,7 +1244,7 @@ export class VehicleManager {
 
   spawnVehicle(type, x, z, heading = 0, ai = false, overrideColor = null, route = null) {
     const built = buildSculptedVehicleMesh(type, overrideColor);
-    const y = getSurfaceHeight(x, z);
+    const y = built.spec.isBoat ? SEA_LEVEL : getSurfaceHeight(x, z);
     built.root.position.set(x, y, z);
     built.root.rotation.y = heading;
     this.scene.add(built.root);
@@ -918,13 +1280,14 @@ export class VehicleManager {
       knockedTimer: 0,
       skidTimer: 0,
       smokeTimer: 0,
+      sprayTimer: 0,
+      nearDock: false,
+      surfaceMode: built.spec.isBoat ? 'ACQUA' : 'PISTA',
       lodActive: true,
-      // Tactical Police 4-State AI fields (ZERO circling!)
       policeState: type === 'polizia' ? 'patrol' : 'none',
       stuckTimer: 0,
       backupTimer: 0,
       dismountedOfficers: [],
-      // Aircraft flight & 3-zone building collision fields
       airborne: false,
       altitude: 0,
       flightPitch: 0,
@@ -942,7 +1305,7 @@ export class VehicleManager {
   }
 
   _spawnInitialFleet() {
-    // 1. Player-ready parked showcase fleet around Metropoli, Airport & Towns
+    // 1. Player-ready parked showcase fleet around Metropoli, Airport, Lido & Towns
     this.spawnVehicle('berlina', 8, 8, Math.PI, false, 0x2563eb);
     this.spawnVehicle('sportiva', -10, 12, 0, false, 0xdc2626);
     this.spawnVehicle('suv', 56, 8, Math.PI / 2, false, 0x1e293b);
@@ -950,8 +1313,24 @@ export class VehicleManager {
     this.spawnVehicle('ambulanza', 48, -16, Math.PI, false);
     this.spawnVehicle('camion_rifiuti', 50, 74, 0, false);
 
-    // Flyable High-Poly Coastal Private Jet right on the Airport Runway 09!
-    this.spawnVehicle('jet', -175, 598, -Math.PI / 2, false);
+    // Island Scooters (#192) across Metropoli, Periferia Starter Home, Valverde, Lido & Pietralta
+    this.spawnVehicle('scooter', -216, 86, 0, false, 0xf59e0b);
+    this.spawnVehicle('scooter', 14, -14, -Math.PI / 2, false, 0x0ea5e9);
+    this.spawnVehicle('scooter', -18, -960, Math.PI, false, 0xe11d48);
+    this.spawnVehicle('scooter', 918, -82, 0, false, 0x10b981);
+
+    // Coastal Speedboats (#100, #101, #102) at Lido Valverde Dock & Porto Marina
+    this.spawnVehicle('boat', LIDO_DOCK_POS.x - 10, LIDO_DOCK_POS.z - 6, 0, false, 0xf8fafc);
+    this.spawnVehicle('boat', 368, 678, Math.PI, false, 0x38bdf8);
+
+    // 4 FLYABLE AIRCRAFT in & in front of the OPEN MAIN HANGAR (-215, 478) with >= 14m spacing (#209–#212)
+    this.spawnVehicle('touring_plane', -230, 480, Math.PI, false, 0xef4444);
+    this.spawnVehicle('seaplane', -215, 480, Math.PI, false, 0xfacc15);
+    this.spawnVehicle('jet', -199, 480, Math.PI, false);
+    this.spawnVehicle('boeing', -145, 560, -Math.PI / 2, false, 0x0284c7);
+
+    // Flyable Executive Helicopter on Airport Apron Helipad (#191)
+    this.spawnVehicle('helicopter', 15, 520, 0, false, 0x0f172a);
     // Parked airport shuttle SUV near Terminal
     this.spawnVehicle('suv', -74, 442, Math.PI, false, 0xf8fafc);
 
@@ -960,41 +1339,68 @@ export class VehicleManager {
     this.spawnVehicle('berlina', 922, 16, Math.PI / 2, false, 0x0f766e);
 
     // 2. Tactical Police Patrol Fleet (strict Italian RIGHT-HAND lane rule!)
-    // North (dir -1, h 0) => +3.5; South (dir +1, h PI) => -3.5; East (dir +1, h -PI/2) => +3.5; West (dir -1, h PI/2) => -3.5
     this.spawnVehicle('polizia', -3.5, -90, Math.PI, true, null, { axis: 'z', dir: 1, ave: 0, lane: -3.5, min: -260, max: 260 });
     this.spawnVehicle('polizia', -62.5, 110, 0, true, null, { axis: 'z', dir: -1, ave: -66, lane: -62.5, min: -260, max: 260 });
     this.spawnVehicle('polizia', 120, 62.5, Math.PI / 2, true, null, { axis: 'x', dir: -1, ave: 66, lane: 62.5, min: -260, max: 260 });
     this.spawnVehicle('polizia', -140, -62.5, -Math.PI / 2, true, null, { axis: 'x', dir: 1, ave: -66, lane: -62.5, min: -260, max: 260 });
 
-    // 3. HIGHWAY & VIADUCT TRAFFIC (Strict right-hand lanes + continuous ends)
+    // Decorative 118 Ambulance that patrols when wantedStars >= 2 (#116)
+    this.wantedAmbulance = this.spawnVehicle('ambulanza', 62.5, -140, Math.PI, true, null, {
+      axis: 'z', dir: 1, ave: 66, lane: 62.5, min: -250, max: 250, isWantedAmbulance: true
+    });
+
+    // 3. HIGHWAY & VIADUCT TRAFFIC (2+2 lane right-hand lanes ±5.2m)
     const hwyColors = [0x1d4ed8, 0xdc2626, 0xf8fafc, 0x0f172a, 0xd97706, 0x059669, 0x64748b, 0x7c3aed];
     const hwyTypes = ['berlina', 'suv', 'sportiva', 'fuoristrada', 'camion_rifiuti', 'berlina'];
 
-    // East Viaduct A4 (z=0, x: 315..880 — East dir +1 => z = +5.2, West dir -1 => z = -5.2)
     for (let i = 0; i < 4; i++) {
-      this.spawnVehicle(hwyTypes[i % hwyTypes.length], 370 + i * 118, 5.2, -Math.PI / 2, true, hwyColors[i], {
-        axis: 'x', dir: 1, ave: 0, lane: 5.2, min: 300, max: 885, isHighway: true
+      this.spawnVehicle(hwyTypes[i % hwyTypes.length], 370 + i * 118, 6.2, -Math.PI / 2, true, hwyColors[i], {
+        axis: 'x', dir: 1, ave: 0, lane: 6.2, min: 300, max: 885, isHighway: true
       });
-      this.spawnVehicle(hwyTypes[(i + 2) % hwyTypes.length], 820 - i * 118, -5.2, Math.PI / 2, true, hwyColors[(i + 4) % hwyColors.length], {
-        axis: 'x', dir: -1, ave: 0, lane: -5.2, min: 300, max: 885, isHighway: true
+      this.spawnVehicle(hwyTypes[(i + 2) % hwyTypes.length], 820 - i * 118, -6.2, Math.PI / 2, true, hwyColors[(i + 4) % hwyColors.length], {
+        axis: 'x', dir: -1, ave: 0, lane: -6.2, min: 300, max: 885, isHighway: true
       });
     }
-
-    // North Viaduct A1 (x=0, z: -835..-300 — North dir -1 => x = +5.2, South dir +1 => x = -5.2)
     for (let i = 0; i < 4; i++) {
-      this.spawnVehicle(hwyTypes[(i + 1) % hwyTypes.length], 5.2, -370 - i * 108, 0, true, hwyColors[(i + 2) % hwyColors.length], {
-        axis: 'z', dir: -1, ave: 0, lane: 5.2, min: -835, max: -300, isHighway: true
+      this.spawnVehicle(hwyTypes[(i + 1) % hwyTypes.length], 6.2, -370 - i * 108, 0, true, hwyColors[(i + 2) % hwyColors.length], {
+        axis: 'z', dir: -1, ave: 0, lane: 6.2, min: -835, max: -300, isHighway: true
       });
-      this.spawnVehicle(hwyTypes[(i + 3) % hwyTypes.length], -5.2, -770 + i * 108, Math.PI, true, hwyColors[(i + 5) % hwyColors.length], {
-        axis: 'z', dir: 1, ave: 0, lane: -5.2, min: -835, max: -300, isHighway: true
+      this.spawnVehicle(hwyTypes[(i + 3) % hwyTypes.length], -6.2, -770 + i * 108, Math.PI, true, hwyColors[(i + 5) % hwyColors.length], {
+        axis: 'z', dir: 1, ave: 0, lane: -6.2, min: -835, max: -300, isHighway: true
       });
     }
-
-    // Coastal Airport Highway (x=-66, z: 210..438 — South dir +1 => x = -69.5, North dir -1 => x = -62.5)
     this.spawnVehicle('berlina', -69.5, 340, Math.PI, true, 0xf59e0b, { axis: 'z', dir: 1, ave: -66, lane: -69.5, min: 205, max: 438, isHighway: true });
     this.spawnVehicle('suv', -62.5, 410, 0, true, 0x0ea5e9, { axis: 'z', dir: -1, ave: -66, lane: -62.5, min: 205, max: 438, isHighway: true });
 
-    // 4. URBAN METROPOLI TRAFFIC (100% Right-Hand Lane Rule + Smooth Turns at Ends!)
+    // 4. DEDICATED VALVERDE & PIETRALTA LOCAL TRAFFIC (>= 8 active vehicles per town #218)
+    const valvRoutes = [
+      { type: 'berlina', x: -3.5, z: -840, h: Math.PI, axis: 'z', dir: 1, ave: 0, lane: -3.5, min: -960, max: -800, col: 0x0ea5e9 },
+      { type: 'suv', x: 3.5, z: -930, h: 0, axis: 'z', dir: -1, ave: 0, lane: 3.5, min: -960, max: -800, col: 0xf59e0b },
+      { type: 'berlina', x: -69.5, z: -860, h: Math.PI, axis: 'z', dir: 1, ave: -66, lane: -69.5, min: -950, max: -810, col: 0x10b981 },
+      { type: 'fuoristrada', x: 69.5, z: -910, h: 0, axis: 'z', dir: -1, ave: 66, lane: 69.5, min: -950, max: -810, col: 0x9a3412 },
+      { type: 'berlina', x: -50, z: -876.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: -880, lane: -876.5, min: -95, max: 95, col: 0xe11d48 },
+      { type: 'suv', x: 55, z: -883.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: -880, lane: -883.5, min: -95, max: 95, col: 0x3b82f6 },
+      { type: 'scooter', x: -40, z: -942.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: -946, lane: -942.5, min: -95, max: 95, col: 0xfacc15 },
+      { type: 'berlina', x: 45, z: -817.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: -814, lane: -817.5, min: -95, max: 95, col: 0x64748b }
+    ];
+    for (const r of valvRoutes) {
+      this.spawnVehicle(r.type, r.x, r.z, r.h, true, r.col, { ...r, isTown: 'Valverde', isHighway: false });
+    }
+    const pietRoutes = [
+      { type: 'berlina', x: 936.5, z: -55, h: Math.PI, axis: 'z', dir: 1, ave: 940, lane: 936.5, min: -95, max: 95, col: 0xd97706 },
+      { type: 'suv', x: 943.5, z: 55, h: 0, axis: 'z', dir: -1, ave: 940, lane: 943.5, min: -95, max: 95, col: 0x0f766e },
+      { type: 'fuoristrada', x: 870.5, z: -45, h: Math.PI, axis: 'z', dir: 1, ave: 874, lane: 870.5, min: -95, max: 95, col: 0x3f6212 },
+      { type: 'berlina', x: 1009.5, z: 45, h: 0, axis: 'z', dir: -1, ave: 1006, lane: 1009.5, min: -95, max: 95, col: 0x2563eb },
+      { type: 'berlina', x: 885, z: 3.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: 0, lane: 3.5, min: 850, max: 1030, col: 0xf43f5e },
+      { type: 'suv', x: 990, z: -3.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: 0, lane: -3.5, min: 850, max: 1030, col: 0x475569 },
+      { type: 'scooter', x: 895, z: 69.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: 66, lane: 69.5, min: 850, max: 1030, col: 0x22c55e },
+      { type: 'berlina', x: 985, z: -69.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: -66, lane: -69.5, min: 850, max: 1030, col: 0x7c3aed }
+    ];
+    for (const r of pietRoutes) {
+      this.spawnVehicle(r.type, r.x, r.z, r.h, true, r.col, { ...r, isTown: 'Pietralta', isHighway: false });
+    }
+
+    // 5. URBAN METROPOLI TRAFFIC (100% Right-Hand Lane Rule + Circular Recycling)
     const urbanRoutes = [
       { type: 'berlina', x: -3.5, z: -180, h: Math.PI, axis: 'z', dir: 1, ave: 0, lane: -3.5, col: 0x0ea5e9 },
       { type: 'suv', x: 3.5, z: 165, h: 0, axis: 'z', dir: -1, ave: 0, lane: 3.5, col: 0x475569 },
@@ -1021,9 +1427,10 @@ export class VehicleManager {
   findNearestVehicle(x, z, maxDist = 6.2) {
     let best = null, bestD = maxDist;
     for (const v of this.vehicles) {
-      const lim = v.spec.isAircraft ? Math.max(maxDist, 8.8) : maxDist;
+      if (v.state === 'crashing') continue;
+      const lim = v.spec.isAircraft ? Math.max(maxDist, 10.5) : (v.spec.isBoat ? Math.max(maxDist, 8.2) : maxDist);
       const d = Math.hypot(v.x - x, v.z - z);
-      if (d < lim && d < bestD + (v.spec.isAircraft ? 3 : 0)) {
+      if (d < lim && d < bestD + (v.spec.isAircraft || v.spec.isBoat ? 4.5 : 0)) {
         bestD = d;
         best = v;
       }
@@ -1485,64 +1892,206 @@ export class VehicleManager {
     }
   }
 
-  _updateJetFlight(v, dt, input) {
+  _updateHelicopterFlight(v, dt, input) {
     if (v.state === 'crashing') return;
-
     const gasIn = input.forward ? 1 : 0;
     const brakeIn = input.backward ? 1 : 0;
     const steerIn = (input.left ? 1 : 0) - (input.right ? 1 : 0);
     const climbIn = (input.climb || input.jump) ? 1 : 0;
     const descendIn = input.descend ? 1 : 0;
 
+    if (v.mainRotor) v.mainRotor.rotation.y += dt * (v.airborne ? 24.0 : 12.0);
+    if (v.tailRotor) v.tailRotor.rotation.x += dt * 30.0;
+
+    const groundY = getSurfaceHeight(v.x, v.z);
+    if (climbIn > 0) {
+      v.airborne = true;
+      v.vy = THREE.MathUtils.lerp(v.vy, 11.5, Math.min(1, dt * 4.5));
+    } else if (descendIn > 0) {
+      v.vy = THREE.MathUtils.lerp(v.vy, -9.5, Math.min(1, dt * 4.5));
+    } else {
+      v.vy *= Math.exp(-5.0 * dt);
+    }
+
+    v.heading += steerIn * v.spec.turnRate * dt;
+    const targetSpd = gasIn > 0 ? v.spec.maxSpeed : (brakeIn > 0 ? -12 : 0);
+    v.speed += (targetSpd - v.speed) * Math.min(1, dt * (v.airborne ? 2.4 : 4.5));
+    if (!v.airborne) v.speed *= 0.25;
+
+    const fx = -Math.sin(v.heading), fz = -Math.cos(v.heading);
+    v.vx = fx * v.speed;
+    v.vz = fz * v.speed;
+    v.x = THREE.MathUtils.clamp(v.x + v.vx * dt, -1380, 1380);
+    v.z = THREE.MathUtils.clamp(v.z + v.vz * dt, -1320, 1320);
+    v.y = THREE.MathUtils.clamp(v.y + v.vy * dt, Math.max(SEA_LEVEL + 0.4, groundY), 230);
+
+    if (v.y <= groundY + 0.14 && descendIn > 0) {
+      v.y = groundY;
+      v.vy = 0;
+      v.airborne = false;
+    }
+    v.flightPitch = THREE.MathUtils.lerp(v.flightPitch, -v.speed * 0.0055, Math.min(1, dt * 5));
+    v.flightRoll = THREE.MathUtils.lerp(v.flightRoll, -steerIn * 0.28, Math.min(1, dt * 5));
+    this._resolveJetBuildingCollision(v, dt);
+    v.altitude = Math.max(0, Math.round(v.y - Math.max(0, groundY)));
+    v.surfaceMode = v.airborne ? 'VOLO' : 'ELIPORTO';
+    v.gear = v.airborne ? 'HEL' : 'GND';
+    v.rpm = v.airborne ? 0.82 : 0.35;
+  }
+
+  _updateBoatPhysics(v, dt, input, timeSec) {
+    const gasIn = input.forward ? 1 : 0;
+    const brakeIn = input.backward ? 1 : 0;
+    const steerIn = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+
     if (gasIn > 0) {
       v.speed = Math.min(v.spec.maxSpeed, v.speed + v.spec.accel * dt);
     } else if (brakeIn > 0) {
-      v.speed = Math.max(v.airborne ? 24 : -8, v.speed - v.spec.brakePower * dt);
+      v.speed = Math.max(-7.5, v.speed - v.spec.brakePower * dt);
+    } else {
+      v.speed *= Math.pow(0.45, dt);
+    }
+
+    // Speed-dependent rudder torque (never spins in place like a tank #100)
+    const rudderScale = THREE.MathUtils.clamp(Math.abs(v.speed) / 4.0, 0.25, 1.0);
+    const speedSign = v.speed >= -0.2 ? 1 : -1;
+    v.steer += (steerIn * 0.72 - v.steer) * Math.min(1, dt * 6);
+    v.heading += v.steer * v.spec.turnRate * rudderScale * speedSign * dt;
+
+    const fx = -Math.sin(v.heading), fz = -Math.cos(v.heading);
+    v.vx = fx * v.speed;
+    v.vz = fz * v.speed;
+    const nextX = v.x + v.vx * dt;
+    const nextZ = v.z + v.vz * dt;
+
+    // Keep boat strictly in navigable water (cannot climb inland hills) & inside outer buoys
+    const nextGroundY = getSurfaceHeight(nextX, nextZ);
+    const nextCoast = getIslandSignedDistance(nextX, nextZ);
+    if (nextGroundY < SEA_LEVEL - 0.18 && nextCoast < 210) {
+      v.x = nextX;
+      v.z = nextZ;
+    } else {
+      v.speed *= 0.4;
+      v.vx *= 0.4;
+      v.vz *= 0.4;
+    }
+
+    // Assisted berthing at Lido Valverde Pier (#102)
+    const speedKmh = Math.abs(v.speed) * 3.6;
+    const distToDock = Math.hypot(v.x - LIDO_DOCK_POS.x, v.z - LIDO_DOCK_POS.z);
+    v.nearDock = distToDock < 8.5;
+    if (distToDock < 6.5 && speedKmh < 12) {
+      v.vx *= 0.85;
+      v.vz *= 0.85;
+      v.speed *= 0.85;
+    }
+
+    // Lateral bow spray emitter when planing > 24 km/h (#101)
+    if (speedKmh > 24) {
+      v.sprayTimer += dt;
+      if (v.sprayTimer > 0.085) {
+        v.sprayTimer = 0;
+        this._emitBowSpray(v);
+      }
+    }
+
+    const wY = waterHeight(v.x, v.z, timeSec);
+    const wF = waterHeight(v.x + fx * 2.5, v.z + fz * 2.5, timeSec);
+    const wB = waterHeight(v.x - fx * 2.5, v.z - fz * 2.5, timeSec);
+    v.y = THREE.MathUtils.lerp(v.y, wY - 0.14, Math.min(1, dt * 8));
+    v.surfacePitch = THREE.MathUtils.clamp(Math.atan2(wF - wB, 5.0) - Math.min(0.14, Math.max(0, v.speed) * 0.0055), -0.25, 0.25);
+    v.surfaceRoll = THREE.MathUtils.lerp(v.surfaceRoll, -v.steer * Math.min(1, Math.abs(v.speed) / 14) * 0.24, Math.min(1, dt * 6));
+    v.gear = v.speed < -0.5 ? 'R' : 'SEA';
+    v.rpm = THREE.MathUtils.clamp(0.2 + speedKmh / 90, 0.2, 1.0);
+    v.surfaceMode = 'ACQUA';
+  }
+
+  _updateJetFlight(v, dt, input, timeSec = 0) {
+    if (v.state === 'crashing') return;
+    if (v.spec.isHelicopter) {
+      this._updateHelicopterFlight(v, dt, input);
+      return;
+    }
+
+    const gasIn = input.forward ? 1 : 0;
+    const brakeIn = input.backward ? 1 : 0;
+    const steerIn = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const invert = Boolean(input.invertPitch);
+    const rawClimb = (input.climb || input.jump) ? 1 : 0;
+    const rawDesc = input.descend ? 1 : 0;
+    const climbIn = invert ? rawDesc : rawClimb;
+    const descendIn = invert ? rawClimb : rawDesc;
+
+    if (gasIn > 0) {
+      v.speed = Math.min(v.spec.maxSpeed, v.speed + v.spec.accel * dt);
+    } else if (brakeIn > 0) {
+      v.speed = Math.max(v.airborne ? 18 : -8, v.speed - v.spec.brakePower * dt);
     } else if (!v.airborne) {
       v.speed *= Math.pow(0.55, dt);
     } else {
-      // Gentle aerodynamic cruise drag when airborne without gas
-      v.speed = Math.max(26, v.speed - 2.6 * dt);
+      v.speed = Math.max(16, v.speed - 2.6 * dt);
     }
 
-    const groundY = getTerrainHeight(v.x, v.z);
-    // Smooth runway takeoff rotation above 25 m/s with climb, or automatic lift at 46 m/s
-    if (!v.airborne && ((v.speed > 25 && climbIn > 0) || v.speed > 46)) {
+    const speedKmh = Math.abs(v.speed) * 3.6;
+    if (v.propeller) {
+      v.propeller.rotation.z += dt * (8.0 + speedKmh * 0.35);
+    }
+
+    const surfType = getSurfaceType(v.x, v.z);
+    const rawGroundY = getSurfaceHeight(v.x, v.z);
+    const onWater = Boolean(v.spec.isAmphibious && (surfType === 'water' || rawGroundY < SEA_LEVEL - 0.1));
+    const baseSurfaceY = onWater ? waterHeight(v.x, v.z, timeSec) : rawGroundY;
+    const alt = Math.max(0, v.y - baseSurfaceY);
+
+    // Realistic takeoff lift ONLY above class-specific liftMinKmh (Jet: 125 km/h #99, Seaplane: 95, Boeing: 145, Touring: 78)
+    const liftMinKmh = v.spec.liftMinKmh || 125;
+    const stallKmh = v.spec.stallKmh || 115;
+    const liftFactor = THREE.MathUtils.clamp((speedKmh - liftMinKmh) / 60, 0, 1);
+
+    if (!v.airborne && liftFactor > 0.02 && (climbIn > 0 || liftFactor > 0.45)) {
       v.airborne = true;
-      v.vy = 6.2;
-      v.flightPitch = 0.14;
+      v.vy = 4.2 + liftFactor * 5.5;
+      v.flightPitch = 0.12 + liftFactor * 0.12;
     }
 
     const turnScale = v.airborne ? 1.0 : Math.min(1, Math.abs(v.speed) / 7);
     v.steer += (steerIn * 0.72 - v.steer) * Math.min(1, dt * 6);
 
     if (v.airborne) {
-      // Pitch control via dedicated SALI / SCENDI controls (and brake gentle glide descent)
+      const stalling = alt > 2.5 && speedKmh < stallKmh;
       let targetPitch = 0.0;
-      if (climbIn > 0) targetPitch = 0.36;
-      else if (descendIn > 0) targetPitch = -0.32;
-      else if (brakeIn > 0 && v.speed < 34) targetPitch = -0.18;
-      else if (v.speed < 28) targetPitch = -0.14;
+      if (stalling) {
+        // Stall physics (#98): progressive descent (vy -= 6.5 * dt) & nose-down attitude!
+        targetPitch = -0.34;
+      } else if (climbIn > 0) {
+        targetPitch = 0.34 * Math.max(0.35, liftFactor);
+      } else if (descendIn > 0) {
+        targetPitch = -0.30;
+      } else if (brakeIn > 0 && speedKmh < stallKmh + 15) {
+        targetPitch = -0.18;
+      }
 
       v.flightPitch += (targetPitch - v.flightPitch) * Math.min(1, dt * 4.2);
 
-      // Coordinated banking roll + impulse recovery from Zone 1 wing scrapes
-      const targetRoll = -steerIn * 0.68;
+      const targetRoll = -steerIn * 0.65;
       v.flightRoll += (targetRoll - v.flightRoll) * Math.min(1, dt * 4.6) + v.rollVel * dt;
       v.rollVel *= Math.exp(-5.5 * dt);
       v.flightRoll = THREE.MathUtils.clamp(v.flightRoll, -0.75, 0.75);
 
-      // Coordinated yaw coupling from banking angle + rudder
-      const yawRate = (-Math.sin(v.flightRoll) * 0.92 + v.steer * 0.68) * v.spec.turnRate;
+      const yawRate = (-Math.sin(v.flightRoll) * 0.88 + v.steer * 0.65) * v.spec.turnRate;
       v.heading += yawRate * dt;
 
-      v.vy = Math.sin(v.flightPitch) * v.speed;
-      const ceiling = 240; // High panoramic flight ceiling > 150m
-      v.y = THREE.MathUtils.clamp(v.y + v.vy * dt, groundY, ceiling);
+      if (stalling) {
+        v.vy = Math.max(-22, v.vy - 6.5 * dt);
+      } else {
+        v.vy = Math.sin(v.flightPitch) * v.speed;
+      }
+      const ceiling = 240;
+      v.y = THREE.MathUtils.clamp(v.y + v.vy * dt, baseSurfaceY, ceiling);
 
-      if (v.y <= groundY + 0.12 && v.flightPitch <= 0.05) {
+      if (v.y <= baseSurfaceY + 0.14 && v.flightPitch <= 0.08) {
         v.airborne = false;
-        v.y = groundY;
+        v.y = baseSurfaceY;
         v.vy = 0;
         v.flightPitch = 0;
         v.flightRoll = 0;
@@ -1553,7 +2102,12 @@ export class VehicleManager {
       v.flightPitch *= Math.exp(-6 * dt);
       v.flightRoll *= Math.exp(-6 * dt);
       v.rollVel = 0;
-      v.y = groundY;
+      v.y = onWater ? THREE.MathUtils.lerp(v.y, baseSurfaceY, Math.min(1, dt * 8)) : baseSurfaceY;
+    }
+
+    // Retract landing gear cleanly above 4.0m altitude (or when floating on water for Seaplane)
+    if (v.gearGroup) {
+      v.gearGroup.visible = !(alt > 4.0 || (onWater && !v.airborne));
     }
 
     const fx = -Math.sin(v.heading), fz = -Math.cos(v.heading);
@@ -1567,10 +2121,11 @@ export class VehicleManager {
     this._resolveJetBuildingCollision(v, dt);
     if (v.state === 'crashing') return;
 
-    if (!v.airborne) {
+    if (!v.airborne && !onWater) {
       this._resolveVehicleWorldSolid(v);
     }
-    v.altitude = Math.max(0, Math.round(v.y - Math.max(0, groundY)));
+    v.altitude = Math.max(0, Math.round(v.y - Math.max(0, baseSurfaceY)));
+    v.surfaceMode = v.airborne ? 'VOLO' : (onWater ? 'ACQUA' : 'PISTA');
     this._updateGearbox(v);
   }
 
@@ -1826,20 +2381,36 @@ export class VehicleManager {
     const needHeadlights = isNight || weatherState === 'NEBBIA' || weatherState === 'TEMPORALE';
     _headlightMat.emissiveIntensity = needHeadlights ? 1.35 : 0.05;
 
-    // Dynamic Traffic Density LOD (respects Graphics Settings maxTraffic cap!)
+    const timeSec = performance.now() * 0.001;
+    // Dynamic Traffic Density LOD + Circular Spawner Guarantee for Valverde & Pietralta (#183, #218)
     const aiCivilian = [];
+    const nearValverde = playerPos && Math.hypot(playerPos.x, playerPos.z + 880) < 185;
+    const nearPietralta = playerPos && Math.hypot(playerPos.x - 940, playerPos.z) < 185;
+
     for (const v of this.vehicles) {
+      if (v.route && v.route.isWantedAmbulance) {
+        const showAmb = wantedLevel >= 2;
+        v.lodActive = showAmb;
+        v.root.visible = showAmb;
+        v.sirenOn = showAmb;
+        continue;
+      }
       if (v.ai && v.type !== 'polizia' && v !== playerVehicle) {
         const dSq = playerPos ? ((v.x - playerPos.x) ** 2 + (v.z - playerPos.z) ** 2) : 0;
-        aiCivilian.push({ v, dSq });
+        // Prioritize Valverde & Pietralta local town cars whenever player approaches those towns (#218)
+        let score = dSq;
+        if (nearValverde && v.route?.isTown === 'Valverde') score *= 0.05;
+        if (nearPietralta && v.route?.isTown === 'Pietralta') score *= 0.05;
+        aiCivilian.push({ v, dSq: score });
       } else {
         v.lodActive = v.state !== 'crashing';
         if (v.state !== 'crashing') v.root.visible = true;
       }
     }
     aiCivilian.sort((a, b) => a.dSq - b.dSq);
+    const activeBudget = Math.max(this.maxTraffic, (nearValverde || nearPietralta) ? 12 : this.maxTraffic);
     for (let i = 0; i < aiCivilian.length; i++) {
-      const active = i < this.maxTraffic;
+      const active = i < activeBudget;
       aiCivilian[i].v.lodActive = active;
       aiCivilian[i].v.root.visible = active;
     }
@@ -1896,7 +2467,9 @@ export class VehicleManager {
       if (v === playerVehicle) {
         if (v.driverMesh) v.driverMesh.visible = true;
         if (v.spec.isAircraft) {
-          this._updateJetFlight(v, dt, input);
+          this._updateJetFlight(v, dt, input, timeSec);
+        } else if (v.spec.isBoat) {
+          this._updateBoatPhysics(v, dt, input, timeSec);
         } else {
           const gasIn = input.forward ? 1 : 0;
           const brakeIn = input.backward ? 1 : 0;
@@ -1988,8 +2561,37 @@ export class VehicleManager {
             this.sound?.playCrash(norm);
           }
 
-          const targetRoll = THREE.MathUtils.clamp(-v.steer * Math.min(1, absSpd / 18) * (1800 / v.spec.mass) * 0.16, -0.18, 0.18);
-          const targetPitch = THREE.MathUtils.clamp(-accelCmd * 0.048 + (v.braking ? 0.062 : 0), -0.085, 0.085);
+          // Surface grip/drag feedback (water drag 0.35 if driven into sea + gentle shore pushback)
+          const surf = getSurfaceType(v.x, v.z);
+          if (surf === 'water') {
+            v.vx *= Math.pow(0.35, dt);
+            v.vz *= Math.pow(0.35, dt);
+            v.speed *= Math.pow(0.35, dt);
+          } else if (surf === 'sand' && v.type !== 'fuoristrada') {
+            v.vx *= Math.pow(0.84, dt);
+            v.vz *= Math.pow(0.84, dt);
+          }
+
+          // Check City Toll / Dogana closed barrier smash-through (#222)
+          if (this.world.tollGates) {
+            for (const tg of this.world.tollGates) {
+              const isOpen = tg.smashedTimer > 0 || tg.paidUntil > timeSec;
+              if (isOpen) continue;
+              const d = Math.hypot(v.x - tg.x, v.z - tg.z);
+              if (d < 4.5 && Math.abs(v.speed) > 4.2) {
+                tg.smashedTimer = 14.0;
+                v.vx *= 0.72; v.vz *= 0.72; v.speed *= 0.72;
+                this._emitSparks(v.x, v.y + 1.0, v.z, 10);
+                this.sound?.playCrash(0.65);
+                if (this.onTollSmash) this.onTollSmash(tg);
+              }
+            }
+          }
+
+          const leanMult = v.spec.isScooter ? 2.4 : 1.0;
+          const targetRoll = THREE.MathUtils.clamp(-v.steer * Math.min(1, absSpd / 18) * (1800 / v.spec.mass) * 0.16 * leanMult, v.spec.isScooter ? -0.42 : -0.18, v.spec.isScooter ? 0.42 : 0.18);
+          const wheelieBoost = (v.spec.isScooter && accelCmd > 0 && absSpd < 10) ? -0.16 : 0;
+          const targetPitch = THREE.MathUtils.clamp(-accelCmd * 0.048 + wheelieBoost + (v.braking ? 0.062 : 0), -0.18, 0.085);
           v.roll += (targetRoll - v.roll) * Math.min(1, dt * 8.5);
           v.pitch += (targetPitch - v.pitch) * Math.min(1, dt * 8.5);
 
@@ -2039,6 +2641,18 @@ export class VehicleManager {
     // 4-Wheel Surface Height, Pitch & Roll Alignment + Smooth Ramp Stability
     for (const v of this.vehicles) {
       if (!v.lodActive || v.state === 'crashing') continue;
+
+      if (v.spec.isBoat) {
+        if (v !== playerVehicle) {
+          v.y = THREE.MathUtils.lerp(v.y, waterHeight(v.x, v.z, timeSec) - 0.14, Math.min(1, dt * 5));
+        }
+        v.root.position.set(v.x, v.y, v.z);
+        v.root.rotation.order = 'YXZ';
+        v.root.rotation.y = v.heading;
+        v.root.rotation.x = v.surfacePitch;
+        v.root.rotation.z = v.surfaceRoll;
+        continue;
+      }
 
       if (v.spec.isAircraft && v.airborne) {
         v.root.position.set(v.x, v.y, v.z);
@@ -2173,6 +2787,23 @@ export class VehicleManager {
     if (this.explosionFlashTimer > 0 && this.explosionFlashLight) {
       this.explosionFlashTimer -= dt;
       this.explosionFlashLight.intensity = Math.max(0, (this.explosionFlashTimer / 0.18) * 18.0);
+    }
+
+    // Update lateral boat bow spray particles (#101)
+    for (const p of this.bowSprays) {
+      if (p.ttl > 0) {
+        p.ttl -= dt;
+        if (p.ttl <= 0) {
+          p.mesh.visible = false;
+        } else {
+          p.vy -= 8.5 * dt;
+          p.mesh.position.x += p.vx * dt;
+          p.mesh.position.y += p.vy * dt;
+          p.mesh.position.z += p.vz * dt;
+          const life = p.ttl / p.maxTtl;
+          p.mesh.scale.setScalar(0.5 + (1 - life) * 0.9);
+        }
+      }
     }
   }
 }

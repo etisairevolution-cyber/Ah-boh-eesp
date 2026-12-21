@@ -7,7 +7,8 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 import { SoundEngine } from './audio.js';
 import { WeatherCalendarSystem } from './weather.js';
-import { OpenWorld, getTerrainHeight, getZoneName } from './world.js';
+import { OpenWorld, getTerrainHeight, getSurfaceHeight, getZoneName } from './world.js';
+import { waterHeight, SEA_LEVEL, LIDO_DOCK_POS, LIDO_KIOSK_POS } from './world_flora.js';
 import { VehicleManager, createHumanoidRig } from './vehicles.js';
 import { InteriorSystem } from './interiors.js';
 import { EconomyJobsController } from './economy_jobs.js';
@@ -16,6 +17,9 @@ import { SchoolController } from './school.js';
 import { SmartphoneController } from './phone.js';
 import { UiController } from './ui.js';
 import { GraphicsSettingsManager } from './graphics_settings.js';
+import { TourFlightController } from './tour_flight.js';
+import { NpcDialogueAI } from './npc_ai.js';
+import { ActivitiesController } from './activities.js';
 
 class NuovaVitaGame {
   constructor() {
@@ -31,12 +35,28 @@ class NuovaVitaGame {
     this.driftRewardCd = 0;
     this.overtakeRewardCd = 0;
     this.visitedZones = new Set(['Metropoli', 'Metropoli Centro', 'Centro Nord']);
-    this.maxNpcs = 20;
+    this.maxNpcs = 22;
     this._crashLock = false;
     this._activeShakeDur = 0;
     this._activeShakeAmp = 0;
+    this._rafId = null;
+    this._elapsedSec = 0;
 
-    // Load initial save state from AndroidBridge (Room SQLite)
+    // Swimming, Diving & Bubbles state (#117, #118, #184)
+    this.isSwimming = false;
+    this.isUnderwater = false;
+    this.oxygen = 100;
+    this._bubbleTimer = 0;
+    this._bubbles = [];
+
+    // Pre-allocated scratch vectors (zero per-frame GC #213)
+    this._camTarget = new THREE.Vector3();
+    this._camDesired = new THREE.Vector3();
+    this._tmpOrigin = new THREE.Vector3();
+    this._tmpDir = new THREE.Vector3();
+    this._tmpEnd = new THREE.Vector3();
+    this._tmpNpcVec = new THREE.Vector3();
+
     this.state = this._loadInitialState();
     this.currentWeaponId = this.state.ownedWeapons[0] || 'pistol';
 
@@ -54,7 +74,8 @@ class NuovaVitaGame {
       this.world,
       this.sound,
       (patrolCar) => this._spawnDismountedPoliceOfficers(patrolCar),
-      (jet, hitPos) => this._handleJetHighSpeedCrash(jet, hitPos)
+      (jet, hitPos) => this._handleJetHighSpeedCrash(jet, hitPos),
+      (gate) => this._handleTollSmash(gate)
     );
     this.interiors = new InteriorSystem(this.scene, this.world, this.sound);
 
@@ -64,30 +85,40 @@ class NuovaVitaGame {
     this.phone = new SmartphoneController(this);
     this.ui = new UiController(this);
     this.graphics = new GraphicsSettingsManager();
+    this.tourFlight = new TourFlightController(this);
+    this.npcAI = new NpcDialogueAI(this);
+    this.activities = new ActivitiesController(this);
 
     this._initPlayerAndNpcs();
     this._initBulletTracers();
+    this._initUnderwaterBubbles();
     this._restorePositionFromState();
     this._wireAndroidHooks();
 
-    // Apply persisted Graphics Settings (default: Media + Auto-Quality)
+    // Apply persisted Graphics & Audio Settings
     this.graphics.applyToGame(this);
+    this.sound.setVolumes(this.graphics.volSfx ?? 0.85, this.graphics.volAmbient ?? 0.70);
 
-    // Snap camera immediately behind player on frame 0 so we never start inside origin
-    this._camTarget = new THREE.Vector3();
-    this._camDesired = new THREE.Vector3();
     this._snapCameraToPlayer();
 
-    // Hide boot overlay once ready
     setTimeout(() => {
       document.getElementById('boot-screen')?.classList.add('hidden');
-      this.ui.showToast(`Benvenuto in Nuova Vita: Metropoli! Data: ${this.weather.getDateParts().shortFormatted}`);
-    }, 350);
+      this.ui.showToast(`Benvenuto in Nuova Vita: Metropoli • ${this.weather.getDateParts().shortFormatted}`);
+    }, 320);
 
     this.clock = new THREE.Clock();
     this._framesRendered = 0;
     this._renderSelfChecked = false;
-    this._loop();
+    this._startLoop();
+  }
+
+  _startLoop() {
+    if (this._rafId) cancelAnimationFrame(this._rafId);
+    const step = () => {
+      this._rafId = requestAnimationFrame(step);
+      this._loop();
+    };
+    this._rafId = requestAnimationFrame(step);
   }
 
   _loadInitialState() {
@@ -98,6 +129,7 @@ class NuovaVitaGame {
       reputation: 10,
       health: 100,
       armor: 50,
+      energy: 100,
       wantedLevel: 0,
       weatherState: 'SERENO',
       zoneName: 'Metropoli Centro',
@@ -109,14 +141,31 @@ class NuovaVitaGame {
       ownedWeapons: ['pistol'],
       ammo: { pistol: 48, shotgun: 0, smg: 0 },
       transactions: ['+€2.500 Deposito Iniziale'],
-      outfitColor: '#1E293B'
+      outfitColor: '#1E293B',
+      outfitId: 'noir',
+      ownedProperties: ['starter_studio_periferia'],
+      garageVehicles: [],
+      collectiblesFound: [],
+      raceRecords: {},
+      stats: { kmPercorsi: 0, velMax: 0, rapine: 0, lavoriCompletati: 0 }
     };
     try {
       if (window.AndroidBridge?.getInitialStateJson) {
         const raw = window.AndroidBridge.getInitialStateJson();
         if (raw && raw.length > 2) {
           const parsed = JSON.parse(raw);
-          return { ...defaults, ...parsed, ammo: { ...defaults.ammo, ...(parsed.ammo || {}) } };
+          return {
+            ...defaults,
+            ...parsed,
+            ammo: { ...defaults.ammo, ...(parsed.ammo || {}) },
+            stats: { ...defaults.stats, ...(parsed.stats || {}) },
+            ownedProperties: Array.isArray(parsed.ownedProperties) && parsed.ownedProperties.length > 0
+              ? parsed.ownedProperties
+              : defaults.ownedProperties,
+            garageVehicles: Array.isArray(parsed.garageVehicles) ? parsed.garageVehicles : [],
+            collectiblesFound: Array.isArray(parsed.collectiblesFound) ? parsed.collectiblesFound : [],
+            raceRecords: parsed.raceRecords || {}
+          };
         }
       }
     } catch (e) {
@@ -141,7 +190,6 @@ class NuovaVitaGame {
         : Boolean(gl.getExtension('OES_texture_half_float') && gl.getExtension('EXT_color_buffer_half_float'));
       if (!hasExt) return false;
 
-      // Probe actual FBO completeness on this GPU/driver
       const tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
       const internalFormat = isWebGL2 ? gl.RGBA16F : gl.RGBA;
@@ -173,7 +221,7 @@ class NuovaVitaGame {
       powerPreference: 'high-performance',
       failIfMajorPerformanceCaveat: false
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     this.renderer.setSize(w, h, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -190,8 +238,6 @@ class NuovaVitaGame {
     this.scene.background = new THREE.Color(0x7cc0f0);
 
     const halfFloatOk = this._supportsHalfFloatFbo();
-
-    // Realistic PBR reflections via RoomEnvironment (guarded for drivers without HalfFloat FBOs)
     if (halfFloatOk) {
       try {
         const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -204,7 +250,6 @@ class NuovaVitaGame {
 
     this.camera = new THREE.PerspectiveCamera(62, w / h, 0.25, 3400);
 
-    // PBR + UnrealBloomPass + OutputPass with automatic HalfFloat/UnsignedByte compatibility
     this.useComposer = false;
     try {
       const rtType = halfFloatOk ? THREE.HalfFloatType : THREE.UnsignedByteType;
@@ -214,18 +259,18 @@ class NuovaVitaGame {
         magFilter: THREE.LinearFilter
       });
       this.composer = new EffectComposer(this.renderer, baseRt);
-      this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0));
       this.composer.setSize(w, h);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
 
+      // Half-res Bloom for smooth 60-120 FPS performance (#213)
       this.bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(w, h),
-        0.25, // controlled strength so high-speed headlights/strobes never white-out car
-        0.35, // tight radius
-        0.93  // high luminance threshold
+        new THREE.Vector2(Math.max(2, Math.floor(w * 0.5)), Math.max(2, Math.floor(h * 0.5))),
+        0.24,
+        0.34,
+        0.93
       );
       if (!halfFloatOk) {
-        // Convert internal bloom targets to UnsignedByteType so GLES drivers without HalfFloat still render Bloom
         const patchRt = (rt) => { if (rt && rt.texture) rt.texture.type = THREE.UnsignedByteType; };
         patchRt(this.bloomPass.renderTargetBright);
         (this.bloomPass.renderTargetsHorizontal || []).forEach(patchRt);
@@ -235,7 +280,7 @@ class NuovaVitaGame {
       this.composer.addPass(new OutputPass());
       this.useComposer = true;
     } catch (e) {
-      console.warn('EffectComposer init failed, falling back to direct PBR render:', e);
+      console.warn('EffectComposer init failed, falling back to direct render:', e);
       this.useComposer = false;
     }
 
@@ -257,16 +302,51 @@ class NuovaVitaGame {
     }
   }
 
+  _clampCameraInsideBounds(vec, bounds) {
+    if (!bounds) return;
+    const m = 0.45;
+    vec.x = THREE.MathUtils.clamp(vec.x, bounds.minX + m, bounds.maxX - m);
+    vec.z = THREE.MathUtils.clamp(vec.z, bounds.minZ + m, bounds.maxZ - m);
+    const minY = (bounds.floorY ?? bounds.y ?? 0) + 0.95;
+    const maxY = (bounds.ceilY ?? (minY + 4.0)) - 0.42;
+    vec.y = THREE.MathUtils.clamp(vec.y, minY, Math.max(minY + 0.3, maxY));
+  }
+
   _snapCameraToPlayer() {
-    const dist = this.interiors.isIndoors() ? 4.2 : 5.4;
+    const activeBounds = this.tourFlight?.active ? this.tourFlight.bounds : (this.interiors.isIndoors() ? this.interiors.bounds : null);
+    const dist = this.tourFlight?.active ? 2.4 : (activeBounds ? 3.8 : 5.4);
     this._camTarget.set(this.player.x, this.player.y + 1.55, this.player.z);
     this._camDesired.set(
       this.player.x + Math.sin(this.cameraYaw) * dist * Math.cos(this.cameraPitch),
-      this.player.y + 1.9 + Math.sin(this.cameraPitch) * dist,
+      this.player.y + (activeBounds ? 1.7 : 1.9) + Math.sin(this.cameraPitch) * dist,
       this.player.z + Math.cos(this.cameraYaw) * dist * Math.cos(this.cameraPitch)
     );
+    if (activeBounds) this._clampCameraInsideBounds(this._camDesired, activeBounds);
     this.camera.position.copy(this._camDesired);
     this.camera.lookAt(this._camTarget);
+  }
+
+  _initUnderwaterBubbles() {
+    const geo = new THREE.SphereGeometry(0.11, 6, 6);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.78 });
+    for (let i = 0; i < 12; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      m.visible = false;
+      this.scene.add(m);
+      this._bubbles.push({ mesh: m, ttl: 0, vy: 1.5 });
+    }
+  }
+
+  _spawnUnderwaterBubble(x, y, z) {
+    for (const b of this._bubbles) {
+      if (b.ttl <= 0) {
+        b.mesh.position.set(x + (Math.random() - 0.5) * 0.28, y, z + (Math.random() - 0.5) * 0.28);
+        b.mesh.visible = true;
+        b.ttl = 1.4;
+        b.vy = 1.2 + Math.random() * 0.6;
+        return;
+      }
+    }
   }
 
   _initPlayerAndNpcs() {
@@ -292,9 +372,9 @@ class NuovaVitaGame {
     this.scene.add(this.playerRig.root);
 
     this.cameraShake = 0;
-
-    // Dense, Lively Outdoor AI Citizens (48+ pedestrians on raised sidewalks, airport, towns) + Police Officers
     this.npcs = [];
+    let npcUid = 1;
+
     const names = [
       'Marco', 'Giulia', 'Sofia', 'Luca', 'Elena', 'Davide', 'Chiara', 'Matteo', 'Sara', 'Alessandro',
       'Francesca', 'Lorenzo', 'Beatrice', 'Federico', 'Martina', 'Gabriele', 'Alice', 'Riccardo', 'Giorgia', 'Simone',
@@ -316,17 +396,19 @@ class NuovaVitaGame {
         hasBackpack: cfg.role === 'civilian' && Math.random() < 0.32
       });
       if (cfg.role === 'police') rig.setWeapon('pistol');
-      const sy = getTerrainHeight(cfg.x, cfg.z) + (Math.abs(cfg.x) <= 340 && Math.abs(cfg.z) <= 340 ? 0.22 : 0);
+      const sy = getSurfaceHeight(cfg.x, cfg.z) + (Math.abs(cfg.x) <= 340 && Math.abs(cfg.z) <= 340 ? 0.22 : 0);
       rig.root.position.set(cfg.x, sy, cfg.z);
       this.scene.add(rig.root);
       const npcObj = {
+        id: `npc_${npcUid++}`,
         rig,
         name: cfg.name,
         jobTitle: cfg.jobTitle,
+        zoneTag: cfg.zoneTag || 'metropoli',
         x: cfg.x, z: cfg.z,
         homeX: cfg.x, homeZ: cfg.z,
         yaw: cfg.yaw ?? (Math.random() * Math.PI * 2),
-        walkAxis: cfg.walkAxis || null, // 'ns' | 'ew' sidewalk patrol axis
+        walkAxis: cfg.walkAxis || null,
         walkDir: cfg.walkDir || 1,
         role: cfg.role,
         patrolCar: cfg.patrolCar || null,
@@ -335,7 +417,7 @@ class NuovaVitaGame {
         respawnTimer: 0,
         shootCd: 1.4,
         wanderTimer: 3 + Math.random() * 5,
-        state: 'stroll', // stroll | pause | wait_light | talking | flee | police_chase
+        state: 'stroll',
         talkTimer: 0,
         fleeTimer: 0,
         hitCooldown: 0,
@@ -349,13 +431,13 @@ class NuovaVitaGame {
     };
     this._addOutdoorNpc = addNpc;
 
-    // 36 lively Metropoli sidewalk citizens walking along downtown, mid-ring & suburban curbs!
+    // 32 Metropoli sidewalk citizens
     let nIdx = 0;
     const avenues = [-264, -198, -132, -66, 0, 66, 132, 198, 264];
-    for (let i = 0; i < 36; i++) {
+    for (let i = 0; i < 32; i++) {
       const isNS = i % 2 === 0;
       const ave = avenues[i % avenues.length];
-      const side = (i % 4 < 2) ? 9.1 : -9.1; // centered cleanly on top of the raised sidewalk curb!
+      const side = (i % 4 < 2) ? 9.1 : -9.1;
       const along = -240 + ((i * 53) % 480);
       const x = isNS ? (ave + side) : along;
       const z = isNS ? along : (ave + side);
@@ -364,6 +446,7 @@ class NuovaVitaGame {
         x, z,
         shirt: shirts[i % shirts.length],
         role: 'civilian',
+        zoneTag: 'metropoli',
         name: names[nIdx % names.length],
         jobTitle: jobs[nIdx % jobs.length],
         walkAxis: isNS ? 'ns' : 'ew',
@@ -373,23 +456,35 @@ class NuovaVitaGame {
       nIdx++;
     }
 
-    // 4 Coastal Airport & Beach Promenade citizens
-    for (const [ax, az, job] of [[-86, 444, 'Viaggiatore'], [-46, 444, 'Hostess'], [-110, 642, 'Turista Costa'], [18, 642, 'Fotografo']]) {
-      addNpc({ x: ax, z: az, shirt: shirts[nIdx % shirts.length], role: 'civilian', name: names[nIdx % names.length], jobTitle: job });
+    // 4 Coastal Airport citizens
+    for (const [ax, az, job] of [[-128, 492, 'Viaggiatore'], [-96, 488, 'Hostess'], [-180, 495, 'Tecnico Hangar'], [18, 535, 'Pilota']]) {
+      addNpc({ x: ax, z: az, shirt: shirts[nIdx % shirts.length], role: 'civilian', zoneTag: 'airport', name: names[nIdx % names.length], jobTitle: job });
       nIdx++;
     }
 
-    // 4 Valverde (North) & 4 Pietralta (East) countryside citizens
-    for (const [vx, vz, job] of [[-12, -856, 'Agricoltore di Valverde'], [14, -892, 'Fornaia di Valverde'], [-54, -880, 'Viticoltore'], [54, -880, 'Insegnante']]) {
-      addNpc({ x: vx, z: vz, shirt: shirts[nIdx % shirts.length], role: 'civilian', name: names[nIdx % names.length], jobTitle: job });
-      nIdx++;
-    }
-    for (const [px, pz, job] of [[922, 14, 'Artigiano di Pietralta'], [952, -16, 'Albergatrice'], [940, 56, 'Guida Montana'], [940, -56, 'Commerciante']]) {
-      addNpc({ x: px, z: pz, shirt: shirts[nIdx % shirts.length], role: 'civilian', name: names[nIdx % names.length], jobTitle: job });
+    // 11 Valverde & Lido Valverde citizens (#218 guarantee >= 10!)
+    const valverdePts = [
+      [-12, -856, 'Agricoltore di Valverde'], [14, -892, 'Fornaia di Valverde'], [-54, -880, 'Viticoltore'], [54, -880, 'Insegnante'],
+      [-22, -965, 'Bagnante Lido'], [12, -975, 'Bagnino Lido'], [-40, -1010, 'Skipper Motoscafo'], [28, -940, 'Turista Mare'],
+      [-64, -845, 'Negoziante Nautica'], [42, -845, 'Architetto Costiero'], [0, -915, 'Barista Valverde']
+    ];
+    for (const [vx, vz, job] of valverdePts) {
+      addNpc({ x: vx, z: vz, shirt: shirts[nIdx % shirts.length], role: 'civilian', zoneTag: 'valverde', name: names[nIdx % names.length], jobTitle: job });
       nIdx++;
     }
 
-    // 6 Dedicated Foot-Patrol Police Officers across Metropoli, Airport, Valverde & Pietralta
+    // 11 Pietralta citizens (#218 guarantee >= 10!)
+    const pietraltaPts = [
+      [922, 14, 'Artigiano di Pietralta'], [952, -16, 'Albergatrice'], [940, 56, 'Guida Montana'], [940, -56, 'Commerciante'],
+      [895, 22, 'Escursionista'], [960, 26, 'Fotografa Canyon'], [910, -34, 'Restauratore'], [972, -40, 'Sommelier'],
+      [882, -18, 'Operaio Viadotto'], [935, 0, 'Sindaco Locale'], [958, 48, 'Studentessa']
+    ];
+    for (const [px, pz, job] of pietraltaPts) {
+      addNpc({ x: px, z: pz, shirt: shirts[nIdx % shirts.length], role: 'civilian', zoneTag: 'pietralta', name: names[nIdx % names.length], jobTitle: job });
+      nIdx++;
+    }
+
+    // 6 Dedicated Foot-Patrol Police Officers
     const policeStarts = [
       { x: -10, z: 24, name: 'Agente Rossi', jobTitle: 'Polizia Locale' },
       { x: 56, z: 18, name: 'Agente Conti', jobTitle: 'Polizia di Stato' },
@@ -403,10 +498,15 @@ class NuovaVitaGame {
     }
   }
 
-  // Called by VehicleManager when a Police Patrol Car brakes to a stop / blocks and real officers step out!
+  _handleTollSmash(gate) {
+    this.state.wantedLevel = Math.min(5, (this.state.wantedLevel || 0) + 1);
+    this.state.reputation = Math.max(-100, this.state.reputation - 3);
+    this.ui.showPoliceRadio(`Sbarra ${gate.label} forzata senza pedaggio! +1 ★ Wanted!`);
+    this.ui.vibrate?.(45);
+  }
+
   _spawnDismountedPoliceOfficers(patrolCar) {
     if (!patrolCar || this.interiors.isIndoors()) return;
-    // Remove any stale officers previously linked to this car
     this._despawnPatrolCarOfficers(patrolCar);
 
     const sides = [-1, 1];
@@ -425,10 +525,8 @@ class NuovaVitaGame {
       const wRes = this.world.resolveWallCollision(sx, sz, 0.55);
       sx = wRes.x; sz = wRes.z;
       const officer = this._addOutdoorNpc({
-        x: sx,
-        z: sz,
-        shirt: 0x0284c7,
-        hat: 0x0c4a6e,
+        x: sx, z: sz,
+        shirt: 0x0284c7, hat: 0x0c4a6e,
         role: 'police',
         name: officerNames[idx],
         jobTitle: 'Polizia di Stato',
@@ -445,7 +543,6 @@ class NuovaVitaGame {
     }
   }
 
-  // Exact Zone 3 High-Speed Jet Crash -> 1.5s Hospital Emergency Fade & Respawn (#40)
   _handleJetHighSpeedCrash(jet, _impactPoint) {
     if (this._crashLock) return;
     this._crashLock = true;
@@ -458,7 +555,7 @@ class NuovaVitaGame {
         this.interiors.clearInterior();
         this.player.x = -33;
         this.player.z = -11.5;
-        this.player.y = getTerrainHeight(-33, -11.5);
+        this.player.y = getSurfaceHeight(-33, -11.5);
         this.player.vy = 0;
         this.player.speed = 0;
         this.player.yaw = Math.PI;
@@ -470,6 +567,7 @@ class NuovaVitaGame {
         this._snapCameraToPlayer();
 
         this.state.health = 100;
+        this.state.energy = 100;
         this.state.wantedLevel = Math.max(0, (this.state.wantedLevel || 0) - 1);
         const ticket = Math.min(this.state.cashEur, 150);
         if (ticket > 0) {
@@ -481,7 +579,7 @@ class NuovaVitaGame {
       },
       () => {
         this._crashLock = false;
-        this.ui.showToast('Dimesso da Ospedale Metropoli • Jet in riparazione in Aeroporto (15s)');
+        this.ui.showToast('Dimesso da Ospedale Metropoli • Velivolo in riparazione in Aeroporto (15s)');
       }
     );
   }
@@ -529,21 +627,102 @@ class NuovaVitaGame {
         return;
       }
     }
-    this.player.y = getTerrainHeight(this.player.x, this.player.z);
+    this.player.y = getSurfaceHeight(this.player.x, this.player.z);
+  }
+
+  setGpsTarget(x, z, name) {
+    this.world.setGpsTarget({ name, x, z });
+    this.ui.showToast(`GPS impostato: ${name}`);
+  }
+
+  summonGarageVehicle(entry) {
+    if (this.interiors.isIndoors()) {
+      const out = this.interiors.exitBuilding();
+      if (out) { this.player.x = out.x; this.player.y = out.y; this.player.z = out.z; }
+    }
+    const mapType = {
+      scooter: 'scooter',
+      sedan: 'berlina',
+      suv: 'suv',
+      sport: 'sportiva',
+      boat: 'boat',
+      seaplane: 'seaplane',
+      touring_plane: 'touring_plane',
+      helicopter: 'helicopter'
+    };
+    const vType = mapType[entry.type] || 'sportiva';
+    let sx = this.player.x + 6;
+    let sz = this.player.z + 6;
+    if (vType === 'boat' || vType === 'seaplane') {
+      sx = LIDO_DOCK_POS.x + 8;
+      sz = LIDO_DOCK_POS.z - 6;
+      this.setGpsTarget(sx, sz, `${entry.name} al Pontile Lido`);
+      this.ui.showToast(`${entry.name} ormeggiato al Pontile Lido Valverde!`);
+    } else if (vType === 'touring_plane' || vType === 'helicopter') {
+      sx = vType === 'helicopter' ? 15 : -175;
+      sz = vType === 'helicopter' ? 520 : 512;
+      this.setGpsTarget(sx, sz, `${entry.name} in Aeroporto`);
+      this.ui.showToast(`${entry.name} pronto al piazzale dell'Aeroporto!`);
+    } else {
+      this.ui.showToast(`${entry.name} consegnato vicino a te!`);
+    }
+    this.vehicles.spawnVehicle(vType, sx, sz, this.player.yaw, false, entry.color || 0x0284c7);
+    this._snapCameraToPlayer();
+  }
+
+  getCurrentZoneLabel() {
+    if (this.tourFlight?.active) return 'Volo Tour Isola';
+    if (this.interiors.isIndoors()) {
+      const b = this.interiors.activeBuilding;
+      return `${b.name}${b.type === 'tower' ? ` (${this.interiors.activeFloor === 30 ? 'T' : 'P' + this.interiors.activeFloor})` : ''}`;
+    }
+    return getZoneName(this.player.x, this.player.z);
   }
 
   _wireAndroidHooks() {
     window.__METROPOLI_SET_PAUSED__ = (p) => { this.paused = Boolean(p); };
     window.__METROPOLI_TRIGGER_SAVE__ = () => { this.syncCloudNow(); };
+    window.__METROPOLI_IS_INDOORS__ = () => Boolean(this.interiors.isIndoors() || this.tourFlight?.active);
+
+    // Quick exit interior hook for Android Pause menu (#148)
+    window.__METROPOLI_EXIT_INTERIOR__ = () => {
+      if (this.tourFlight?.active) {
+        this.tourFlight.finish();
+        return true;
+      }
+      if (this.interiors.isIndoors()) {
+        const out = this.interiors.exitBuilding();
+        if (out) {
+          this.player.x = out.x; this.player.y = out.y; this.player.z = out.z;
+          this._snapCameraToPlayer();
+          this.syncCloudNow();
+          this.ui.showToast('Uscito all\'aperto!');
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // Diagnostics log hook (#182)
+    window.__METROPOLI_GET_DIAGNOSTICS__ = () => {
+      const info = this.renderer?.info?.render || {};
+      const fps = Math.round(this.graphics?.fpsAvg || 60);
+      const preset = this.graphics?.preset || 'auto';
+      const zone = this.getCurrentZoneLabel();
+      return `FPS:${fps} | calls:${info.calls || 0} | tris:${info.triangles || 0} | preset:${preset} | weather:${this.weather.weather} | zone:${zone} | pos:(${Math.round(this.player.x)},${Math.round(this.player.y)},${Math.round(this.player.z)})`;
+    };
+
     window.__METROPOLI_OPEN_GRAPHICS__ = () => {
       this.paused = true;
       this.graphics.openModal(this, () => {
         this.paused = false;
+        this.sound.setVolumes(this.graphics.volSfx ?? 0.85, this.graphics.volAmbient ?? 0.70);
         if (window.AndroidBridge?.onGraphicsClosed) {
           window.AndroidBridge.onGraphicsClosed();
         }
       });
     };
+
     window.__METROPOLI_APPLY_STATE__ = (jsonStr) => {
       try {
         const parsed = JSON.parse(jsonStr);
@@ -551,13 +730,15 @@ class NuovaVitaGame {
         this.weather.calendarMinutes = this.state.calendarMinutes || 0;
         this.weather.setWeather(this.state.weatherState || 'SERENO', true);
         this.interiors.clearInterior();
+        if (this.tourFlight?.active) this.tourFlight.finish();
         this.playerVehicle = null;
         this.ui.setDrivingMode(false, false);
         this.player.x = this.state.posX || 0;
         this.player.z = this.state.posZ || 14;
-        this.player.y = getTerrainHeight(this.player.x, this.player.z);
+        this.player.y = getSurfaceHeight(this.player.x, this.player.z);
         this.playerRig.setShirtColor(this.state.outfitColor || '#1E293B');
-        this.ui.showToast('Partita resettata al 01/01/2023 - 13:24!');
+        this._snapCameraToPlayer();
+        this.ui.showToast(`Nuova partita avviata (${this.weather.getDateParts().shortFormatted})!`);
       } catch (e) { console.error(e); }
     };
   }
@@ -597,9 +778,7 @@ class NuovaVitaGame {
   syncCloudNow() {
     this.state.calendarMinutes = Math.floor(this.weather.calendarMinutes);
     this.state.weatherState = this.weather.weather;
-    this.state.zoneName = this.interiors.isIndoors()
-      ? this.interiors.activeBuilding.name
-      : getZoneName(this.player.x, this.player.z);
+    this.state.zoneName = this.getCurrentZoneLabel();
     this.state.posX = Number(this.player.x.toFixed(2));
     this.state.posY = Number(this.player.y.toFixed(2));
     this.state.posZ = Number(this.player.z.toFixed(2));
@@ -617,7 +796,7 @@ class NuovaVitaGame {
     const target = order[idx];
     if (!target) return;
     if (!this.state.ownedWeapons.includes(target)) {
-      this.ui.showToast('Arma non posseduta! Acquistala in Armeria.');
+      this.ui.showToast('Arma bloccata! Acquistala in Armeria.');
       return;
     }
     this.currentWeaponId = target;
@@ -626,12 +805,13 @@ class NuovaVitaGame {
   }
 
   reloadWeapon() {
+    const names = { pistol: 'Pistola', shotgun: 'Fucile a Pompa', smg: 'Mitragliatrice SMG' };
     this.sound.playBeep(520, 0.08, 0.14, 'square');
-    this.ui.showToast(`Ricarica ${this.currentWeaponId.toUpperCase()} pronta!`);
+    this.ui.showToast(`Ricarica ${names[this.currentWeaponId] || 'arma'} pronta!`);
   }
 
   fireWeapon() {
-    if (this.playerVehicle || this.fireCooldown > 0 || this.ui.isModalOpen || this.phone.isOpen) return;
+    if (this.playerVehicle || this.fireCooldown > 0 || this.ui.isModalOpen || this.phone.isOpen || this.isSwimming || this.tourFlight?.active) return;
     const w = this.currentWeaponId;
     if ((this.state.ammo[w] || 0) <= 0) {
       this.sound.playBeep(240, 0.05, 0.1, 'square');
@@ -642,35 +822,35 @@ class NuovaVitaGame {
     this.fireCooldown = w === 'smg' ? 0.12 : w === 'shotgun' ? 0.65 : 0.28;
     this.playerRig.recoil = 0.26;
     this.sound.playGunshot(w);
+    this.ui.vibrate?.(16);
 
-    const origin = new THREE.Vector3(this.player.x, this.player.y + 1.48, this.player.z);
-    const dir = new THREE.Vector3(
+    this._tmpOrigin.set(this.player.x, this.player.y + 1.48, this.player.z);
+    this._tmpDir.set(
       -Math.sin(this.cameraYaw) * Math.cos(this.cameraPitch),
       -Math.sin(this.cameraPitch),
       -Math.cos(this.cameraYaw) * Math.cos(this.cameraPitch)
     ).normalize();
 
     const range = w === 'shotgun' ? 28 : 65;
-    const end = origin.clone().addScaledVector(dir, range);
-    this._spawnTracer(origin, end);
+    this._tmpEnd.copy(this._tmpOrigin).addScaledVector(this._tmpDir, range);
+    this._spawnTracer(this._tmpOrigin, this._tmpEnd);
 
-    // Alert nearby civilians into panic flee on gunshot!
     this._triggerCivilianPanic(this.player.x, this.player.z, 34);
 
-    // Check hit against outdoor NPCs
     if (!this.interiors.isIndoors()) {
       const dmg = w === 'shotgun' ? 75 : w === 'smg' ? 28 : 42;
       for (const npc of this.npcs) {
         if (npc.fallen) continue;
-        const toNpc = new THREE.Vector3(npc.x - origin.x, (getTerrainHeight(npc.x, npc.z) + 1.1) - origin.y, npc.z - origin.z);
-        const proj = toNpc.dot(dir);
+        this._tmpNpcVec.set(npc.x - this._tmpOrigin.x, (getSurfaceHeight(npc.x, npc.z) + 1.1) - this._tmpOrigin.y, npc.z - this._tmpOrigin.z);
+        const proj = this._tmpNpcVec.dot(this._tmpDir);
         if (proj > 0 && proj < range) {
-          const perpSq = toNpc.lengthSq() - proj * proj;
+          const perpSq = this._tmpNpcVec.lengthSq() - proj * proj;
           if (perpSq < 1.35) {
             npc.hp -= dmg;
             if (npc.hp <= 0) {
               npc.fallen = true;
-              npc.respawnTimer = 25;
+              npc.respawnTimer = 8.0; // Stay on ground 8s (#116)
+              this._pushNpcClearOfRoad(npc);
               this.state.wantedLevel = Math.min(5, this.state.wantedLevel + (npc.role === 'police' ? 2 : 1));
               this.state.reputation = Math.max(-100, this.state.reputation - 5);
               this.ui.showToast(`Allerta Polizia! Stelle Wanted: ${this.state.wantedLevel} ★`);
@@ -680,6 +860,12 @@ class NuovaVitaGame {
         }
       }
     }
+  }
+
+  _pushNpcClearOfRoad(npc) {
+    // Gently shift fallen NPCs off the road centerline so cars don't run over them repeatedly (#116)
+    const modX = Math.abs(npc.x - Math.round(npc.x / 66) * 66);
+    if (modX < 6.5) npc.x += (npc.x >= Math.round(npc.x / 66) * 66 ? 1 : -1) * (7.2 - modX);
   }
 
   _triggerCivilianPanic(ox, oz, radius = 26) {
@@ -695,8 +881,8 @@ class NuovaVitaGame {
     }
   }
 
-  _findNearestTalkableNpc(maxDist = 3.8) {
-    if (this.interiors.isIndoors() || this.playerVehicle) return null;
+  _findNearestTalkableNpc(maxDist = 4.0) {
+    if (this.interiors.isIndoors() || this.playerVehicle || this.tourFlight?.active) return null;
     let best = null, bestD = maxDist;
     for (const n of this.npcs) {
       if (n.fallen || n.state === 'flee') continue;
@@ -707,55 +893,6 @@ class NuovaVitaGame {
     return best;
   }
 
-  _talkToNpc(npc) {
-    npc.state = 'talking';
-    npc.talkTimer = 4.6;
-    npc.yaw = Math.atan2(-(this.player.x - npc.x), -(this.player.z - npc.z));
-    this.sound.playNpcGreet();
-
-    const w = this.weather.weather;
-    const parts = this.weather.getDateParts();
-    const s = this.state;
-    const zone = getZoneName(npc.x, npc.z);
-
-    let line = '';
-    if (npc.role === 'police') {
-      if (s.reputation >= 20) {
-        line = 'Buongiorno cittadino modello! Con la tua ottima reputazione qui a Metropoli sei sempre il benvenuto.';
-      } else if (s.reputation < 0) {
-        line = 'Ti teniamo d’occhio. Rispetta i limiti e lascia stare le casse dei negozi.';
-      } else {
-        line = 'Tutto tranquillo in zona. Se cerchi un lavoro onesto, passa al centro Trova Lavoro qui vicino.';
-      }
-    } else if (w === 'TEMPORALE' || w === 'PIOGGIA') {
-      line = 'Che acquazzone oggi! Attento in auto, l’asfalto bagnato fa slittare le gomme in curva.';
-    } else if (w === 'NEBBIA') {
-      line = 'Con questa nebbia fitta conviene tenere i fari accesi e guidare piano sulle autostrade A1 e A4.';
-    } else if (parts.hour >= 21 || parts.hour < 6) {
-      line = 'Di notte Metropoli è spettacolare con tutti i neon accesi! Hai già visto la vista dall’attico P20 dell’Albergo Horizon?';
-    } else if (s.jobId) {
-      const pool = [
-        `Complimenti per il tuo lavoro! Lavorare sodo ripaga sempre con lo stipendio netto in banca.`,
-        `Qui a ${zone} si dice che sei uno in gamba. Buona giornata!`,
-        `Se vuoi cambiare aria, prova a fare un giro sulle colline panoramiche verso Valverde o Pietralta.`
-      ];
-      line = pool[Math.floor(Math.random() * pool.length)];
-    } else {
-      const pool = [
-        `Ciao! Se cerchi un impiego ben pagato, vai a Trova Lavoro o fai l’esame per insegnante all’Università.`,
-        `Benvenuto a ${zone}! Al Supermercato EuroFresh assumono cassieri, e in Ospedale cercano sempre medici.`,
-        `Con lo Smartphone puoi impostare il GPS verso qualsiasi edificio o chiamare subito un’auto sportiva!`
-      ];
-      line = pool[Math.floor(Math.random() * pool.length)];
-    }
-
-    if (!npc.greetedOnce && npc.role === 'civilian') {
-      npc.greetedOnce = true;
-      s.reputation += 1;
-    }
-    this.ui.showNpcDialogue(`${npc.name} • ${npc.jobTitle}`, line);
-  }
-
   damagePlayer(dmg) {
     let rem = dmg;
     if (this.state.armor > 0) {
@@ -764,6 +901,8 @@ class NuovaVitaGame {
       rem -= absorb;
     }
     this.state.health = Math.max(0, Math.round(this.state.health - rem));
+    this.ui.flashDamageVignette?.();
+    this.ui.vibrate?.(35);
     if (this.state.health <= 0) {
       this._respawnAtNearestER();
     }
@@ -772,14 +911,19 @@ class NuovaVitaGame {
   _respawnAtNearestER() {
     const nearestER = this.world.findNearestER(this.player.x, this.player.z);
     this.playerVehicle = null;
-    this.ui.setDrivingMode(false);
+    this.isSwimming = false;
+    this.isUnderwater = false;
+    this.oxygen = 100;
+    this.ui.setDrivingMode(false, false);
     const sp = this.interiors.enterBuilding(nearestER, 0);
     this.player.x = sp.x; this.player.y = sp.y; this.player.z = sp.z;
+    this._snapCameraToPlayer();
     this.state.health = 100;
+    this.state.energy = 100;
     this.state.wantedLevel = 0;
     const fee = Math.min(this.state.cashEur, 150);
     this.state.cashEur -= fee;
-    this.weather.advanceMinutes(180);
+    this.weather.advanceMinutes(120);
     this.sound.playBeep(980, 0.25, 0.2);
     this.ui.showToast(`Trasportato d'urgenza al ${nearestER.name}! Ticket: €${Math.round(fee)}`);
     this.syncCloudNow();
@@ -791,21 +935,49 @@ class NuovaVitaGame {
     this.ui.showToast(`Missione attiva: ${m.title}`);
   }
 
+  _findNearbyTollGate(maxDist = 14) {
+    if (!this.world.tollGates) return null;
+    const px = this.playerVehicle ? this.playerVehicle.x : this.player.x;
+    const pz = this.playerVehicle ? this.playerVehicle.z : this.player.z;
+    for (const g of this.world.tollGates) {
+      if (g.paidUntil && performance.now() < g.paidUntil) continue;
+      if (Math.hypot(px - g.x, pz - g.z) < maxDist) return g;
+    }
+    return null;
+  }
+
   // --- CONTEXTUAL [E] INTERACTION ---
   getContextPrompt() {
-    // Clean driving view: do NOT show center [E] Scendi banner while driving (dedicated ESCI button is always visible)
+    if (this.tourFlight?.active) {
+      const it = this.tourFlight.findNearestInteractable(this.player.x, this.player.z);
+      return it ? it.label : null;
+    }
     if (this.playerVehicle) {
+      const pv = this.playerVehicle;
+      if (pv.type === 'boat' && pv.nearDock) return 'Scendi sul molo (Lido Valverde)';
+      const gate = this._findNearbyTollGate(13.5);
+      if (gate && Math.abs(pv.speed) * 3.6 < 35) return `Paga Pedaggio — ${gate.label}`;
+      const race = this.activities.findNearbyRaceStart(pv.x, pv.z);
+      if (race) return `Avvia Gara: ${race.name} (+€${race.prize})`;
       return null;
     }
     if (this.interiors.isIndoors()) {
       const it = this.interiors.findNearestInteractable(this.player.x, this.player.z);
       return it ? it.label : null;
     }
+    // Outdoor on foot
+    if (Math.hypot(this.player.x - LIDO_KIOSK_POS.x, this.player.z - LIDO_KIOSK_POS.z) < 4.5) {
+      return 'Chiosco Lido Valverde — Caffè & Acqua (€5, +35 Energia)';
+    }
+    const atm = this.world.findNearestATM ? this.world.findNearestATM(this.player.x, this.player.z, 3.6) : null;
+    if (atm) return `${atm.label} — Deposita / Preleva`;
     const b = this.world.findNearestBuilding(this.player.x, this.player.z, 5.2);
     if (b) return `Entra in ${b.name}`;
-    const v = this.vehicles.findNearestVehicle(this.player.x, this.player.z, 5.2);
+    const v = this.vehicles.findNearestVehicle(this.player.x, this.player.z, 6.2);
     if (v) return `Guida ${v.spec.label}`;
-    const npc = this._findNearestTalkableNpc(3.8);
+    const race = this.activities.findNearbyRaceStart(this.player.x, this.player.z);
+    if (race) return `Avvia Gara: ${race.name} (+€${race.prize})`;
+    const npc = this._findNearestTalkableNpc(4.0);
     if (npc) return `Parla con ${npc.name} (${npc.jobTitle})`;
     return null;
   }
@@ -813,33 +985,32 @@ class NuovaVitaGame {
   handleInteract() {
     if (this.ui.isModalOpen || this.phone.isOpen || this._crashLock) return;
 
-    // Exit vehicle: require safe speed <= 25 km/h AND landed jet (#28, #54)
-    if (this.playerVehicle) {
-      const v = this.playerVehicle;
-      if (v.spec.isAircraft && (v.airborne || (v.altitude || 0) > 2)) {
-        this.ui.showToast('Atterra completamente prima di scendere dal Jet!');
-        return;
-      }
-      if (Math.abs(v.speed) * 3.6 > 25) {
-        this.ui.showToast('Rallenta sotto i 25 km/h per scendere dal veicolo!');
-        return;
-      }
-      this.playerVehicle = null;
-      const sideOff = v.spec.width * 0.5 + 1.35;
-      let ex = v.x + Math.cos(v.heading) * sideOff;
-      let ez = v.z - Math.sin(v.heading) * sideOff;
-      const wallRes = this.world.resolveWallCollision(ex, ez, 0.65);
-      ex = wallRes.x; ez = wallRes.z;
-      this.player.x = ex;
-      this.player.z = ez;
-      this.player.y = getTerrainHeight(this.player.x, this.player.z);
-      this.playerRig.root.visible = true;
-      this.camTransitionTimer = 0.35;
-      this.ui.setDrivingMode(false, false);
+    // 1. Tour Flight Cabin interactions
+    if (this.tourFlight?.active) {
+      const it = this.tourFlight.findNearestInteractable(this.player.x, this.player.z);
+      if (it) this.tourFlight.handleAction(it.action);
       return;
     }
 
-    // Indoor interactions
+    // 2. While driving/piloting
+    if (this.playerVehicle) {
+      const v = this.playerVehicle;
+      // Check toll gate or race start first if prompted, otherwise exit vehicle
+      const gate = this._findNearbyTollGate(13.5);
+      if (gate && Math.abs(v.speed) * 3.6 < 35) {
+        this.economy.openTollGateModal(gate);
+        return;
+      }
+      const race = this.activities.findNearbyRaceStart(v.x, v.z);
+      if (race) {
+        this.activities.startRace(race.id);
+        return;
+      }
+      this._tryExitVehicle();
+      return;
+    }
+
+    // 3. Indoor interactions
     if (this.interiors.isIndoors()) {
       const it = this.interiors.findNearestInteractable(this.player.x, this.player.z);
       if (!it) return;
@@ -848,15 +1019,49 @@ class NuovaVitaGame {
         const out = this.interiors.exitBuilding();
         if (out) {
           this.player.x = out.x; this.player.y = out.y; this.player.z = out.z;
+          this._snapCameraToPlayer();
           this.syncCloudNow();
         }
       } else if (a.type === 'elevator') {
         this.ui.openElevatorModal(a.building);
       } else if (a.type === 'sleep') {
         this.weather.advanceMinutes(480);
+        this.weather.updateWeatherAndSky(0, this._camTarget.set(this.player.x, this.player.y, this.player.z), true);
         this.state.health = 100;
-        this.ui.showToast('Hai dormito 8 ore nella Suite! Salute al 100% e nuovo orario.');
+        this.state.energy = 100;
+        this.ui.showToast('Hai dormito 8 ore! Salute ed Energia al 100%.');
         this.syncCloudNow();
+      } else if (a.type === 'home_tv') {
+        this._openTvRemoteModal();
+      } else if (a.type === 'home_kitchen') {
+        this.state.energy = Math.min(100, (this.state.energy ?? 100) + 25);
+        this.state.health = Math.min(100, this.state.health + 15);
+        this.sound.playCashRegister();
+        this.ui.showToast('Caffè & spuntino a casa: +25 Energia, +15 Salute!');
+      } else if (a.type === 'bath_sink') {
+        this.state.energy = Math.min(100, (this.state.energy ?? 100) + 10);
+        this.sound.playWaterSplash();
+        this.ui.showToast('Lavandino: +10 Energia.');
+      } else if (a.type === 'bath_shower') {
+        this.interiors.triggerShowerSpray();
+        this.state.health = Math.min(100, this.state.health + 20);
+        this.state.energy = Math.min(100, (this.state.energy ?? 100) + 20);
+        this.ui.showToast('Doccia calda rilassante: +20 Salute, +20 Energia!');
+      } else if (a.type === 'bath_wc') {
+        this.sound.playWcFlush();
+        this.ui.showToast('WC utilizzato e sciacquato.');
+      } else if (a.type === 'roof_binoculars') {
+        const bx = this.player.x, by = this.player.y + 4, bz = this.player.z;
+        this.activities.playCutscene([
+          { fromPos: new THREE.Vector3(bx, by, bz + 8), toPos: new THREE.Vector3(bx + 26, by + 12, bz + 26), lookAt: new THREE.Vector3(0, 14, -400), dur: 1.6 },
+          { fromPos: new THREE.Vector3(bx + 26, by + 12, bz + 26), toPos: new THREE.Vector3(bx - 24, by + 14, bz + 20), lookAt: new THREE.Vector3(580, 18, 0), dur: 1.6 }
+        ], 'Vista Panoramica 360° — Metropoli, Valverde e Viadotto A4');
+      } else if (a.type === 'start_tour_flight') {
+        this.tourFlight.canAffordAndStart();
+      } else if (a.type === 'dealership') {
+        this.economy.openDealershipModal();
+      } else if (a.type === 'nautical_shop') {
+        this.economy.openNauticalModal();
       } else if (a.type === 'er_cure') {
         this.medical.openErCureModal(a.building);
       } else if (a.type === 'medical_shift') {
@@ -883,36 +1088,125 @@ class NuovaVitaGame {
       return;
     }
 
-    // Enter building
+    // 4. Outdoor on-foot interactions
+    if (Math.hypot(this.player.x - LIDO_KIOSK_POS.x, this.player.z - LIDO_KIOSK_POS.z) < 4.5) {
+      const res = this.economy.payFlexible(5, 'Chiosco Lido Valverde');
+      if (res.ok) {
+        this.state.energy = Math.min(100, (this.state.energy ?? 100) + 35);
+        this.state.health = Math.min(100, this.state.health + 15);
+        this.sound.playCashRegister();
+        this.ui.showToast(`Caffè & acqua fresca al Lido (-€5 • ${res.via}): +35 Energia!`);
+      } else this.ui.showToast('Servono €5 per il chiosco.');
+      return;
+    }
+
+    const atm = this.world.findNearestATM ? this.world.findNearestATM(this.player.x, this.player.z, 3.6) : null;
+    if (atm) {
+      this.economy.openAtmModal(atm.label);
+      return;
+    }
+
     const b = this.world.findNearestBuilding(this.player.x, this.player.z, 5.2);
     if (b) {
+      // Property ownership check for buyable villas/houses (starter studio is always owned!)
+      if ((b.type === 'home_villa' || b.type === 'home_rustic') && !(this.state.ownedProperties || []).includes(b.id)) {
+        this.economy.openRealEstateModal();
+        this.ui.showToast(`Acquista o affitta "${b.name}" per entrare!`);
+        return;
+      }
       const sp = this.interiors.enterBuilding(b, 0);
       this.player.x = sp.x; this.player.y = sp.y; this.player.z = sp.z;
+      this._snapCameraToPlayer();
       this.syncCloudNow();
       return;
     }
 
-    // Enter vehicle / board Coastal Jet
-    const v = this.vehicles.findNearestVehicle(this.player.x, this.player.z, 5.8);
+    const v = this.vehicles.findNearestVehicle(this.player.x, this.player.z, 6.2);
     if (v && v.state !== 'crashing') {
       this.playerVehicle = v;
+      this.isSwimming = false;
+      this.isUnderwater = false;
       v.ai = false;
       this.playerRig.root.visible = false;
       this.camTransitionTimer = 0.35;
       this.ui.setDrivingMode(true, Boolean(v.spec.isAircraft));
       this.ui.showToast(
         v.spec.isAircraft
-          ? `✈ Ai comandi: ${v.spec.label} (GAS + ▲ SALI per decollare)`
-          : `Alla guida: ${v.spec.label}`
+          ? `✈ Ai comandi: ${v.spec.label} (GAS + ▲ SALI)`
+          : v.type === 'boat'
+            ? `🚤 Alla guida: ${v.spec.label} (Avvicinati al pontile per attraccare)`
+            : `Alla guida: ${v.spec.label}`
       );
       return;
     }
 
-    // Talk to nearby AI NPC
-    const npc = this._findNearestTalkableNpc(3.8);
-    if (npc) {
-      this._talkToNpc(npc);
+    const race = this.activities.findNearbyRaceStart(this.player.x, this.player.z);
+    if (race) {
+      this.activities.startRace(race.id);
+      return;
     }
+
+    const npc = this._findNearestTalkableNpc(4.0);
+    if (npc) {
+      this.npcAI.openDialogue(npc, false);
+    }
+  }
+
+  _tryExitVehicle() {
+    const v = this.playerVehicle;
+    if (!v) return;
+    if (v.spec.isAircraft && (v.airborne || (v.altitude || 0) > 2)) {
+      this.ui.showToast('Atterra completamente prima di scendere dal velivolo!');
+      return;
+    }
+    if (Math.abs(v.speed) * 3.6 > 25) {
+      this.ui.showToast('Rallenta sotto i 25 km/h per scendere dal veicolo!');
+      return;
+    }
+    this.playerVehicle = null;
+    if (v.type === 'boat' && v.nearDock) {
+      // Assisted berthing onto Lido Valverde wooden pier (#102)
+      this.player.x = LIDO_DOCK_POS.x;
+      this.player.z = LIDO_DOCK_POS.z + 1.5;
+      this.player.y = getSurfaceHeight(this.player.x, this.player.z) + 0.6;
+      this.ui.showToast('Ormeggiato al Pontile di Lido Valverde!');
+    } else {
+      const sideOff = v.spec.width * 0.5 + 1.35;
+      let ex = v.x + Math.cos(v.heading) * sideOff;
+      let ez = v.z - Math.sin(v.heading) * sideOff;
+      const wallRes = this.world.resolveWallCollision(ex, ez, 0.65);
+      ex = wallRes.x; ez = wallRes.z;
+      this.player.x = ex;
+      this.player.z = ez;
+      this.player.y = Math.max(SEA_LEVEL - 0.5, getSurfaceHeight(this.player.x, this.player.z));
+    }
+    this.playerRig.root.visible = true;
+    this.camTransitionTimer = 0.35;
+    this.ui.setDrivingMode(false, false);
+  }
+
+  _openTvRemoteModal() {
+    const on = this.interiors.tvOn;
+    const ch = this.interiors.tvChannel;
+    const chNames = { 1: 'CH 1 • Metropoli News 24 (Live)', 2: 'CH 2 • Isola Toons (Cartone)', 3: 'CH 3 • Cinema 21:9 (Film)' };
+    const html = `
+      <div class="ui-card">
+        <h4>Telecomando TV Soggiorno</h4>
+        <p>Stato: <strong>${on ? chNames[ch] : 'Spenta'}</strong></p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="ui-btn ${on ? 'danger' : 'success'}" id="tv-power">${on ? 'Spegni TV' : 'Accendi TV'}</button>
+          <button class="ui-btn" id="tv-ch1">CH 1 Notizie</button>
+          <button class="ui-btn" id="tv-ch2">CH 2 Cartone</button>
+          <button class="ui-btn" id="tv-ch3">CH 3 Film</button>
+        </div>
+      </div>
+    `;
+    this.ui.openModal('TV Soggiorno', html, (body) => {
+      body.querySelector('#tv-power').onclick = () => { this.interiors.toggleTv(); this._openTvRemoteModal(); };
+      body.querySelector('#tv-ch1').onclick = () => { this.interiors.tvOn = true; this.interiors.tvChannel = 1; this.sound.playTvClick(); this._openTvRemoteModal(); };
+      body.querySelector('#tv-ch2').onclick = () => { this.interiors.tvOn = true; this.interiors.tvChannel = 2; this.sound.playTvClick(); this._openTvRemoteModal(); };
+      body.querySelector('#tv-ch3').onclick = () => { this.interiors.tvOn = true; this.interiors.tvChannel = 3; this.sound.playTvClick(); this._openTvRemoteModal(); };
+    });
   }
 
   _updatePlayerOnFoot(dt) {
@@ -920,9 +1214,24 @@ class NuovaVitaGame {
     const moveFwd = (inp.forward ? 1 : 0) - (inp.backward ? 1 : 0);
     const moveSide = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
 
-    const maxSpd = inp.sprint ? 10.5 : 5.4;
+    // Energy management (#187)
+    if (this.state.energy === undefined) this.state.energy = 100;
+    const moving = (moveFwd !== 0 || moveSide !== 0);
+    if (moving && inp.sprint && !this.isSwimming) {
+      this.state.energy = Math.max(0, this.state.energy - dt * 1.35);
+    } else if (moving && this.isSwimming) {
+      this.state.energy = Math.max(0, this.state.energy - dt * 0.95);
+    } else if (!moving) {
+      this.state.energy = Math.min(100, this.state.energy + dt * 0.6);
+    }
+
+    const tiredFactor = this.state.energy < 15 ? 0.72 : 1.0;
+    const maxSpd = this.isSwimming
+      ? (this.isUnderwater ? 4.2 : 5.0)
+      : (inp.sprint ? 10.5 * tiredFactor : 5.4);
+
     let dx = 0, dz = 0;
-    if (moveFwd !== 0 || moveSide !== 0) {
+    if (moving && !(this.tourFlight?.active && this.tourFlight.seated)) {
       const len = Math.hypot(moveFwd, moveSide);
       const nf = moveFwd / len;
       const ns = moveSide / len;
@@ -938,12 +1247,21 @@ class NuovaVitaGame {
 
     let nx = this.player.x + dx * dt;
     let nz = this.player.z + dz * dt;
-
     const prevX = this.player.x;
     const prevZ = this.player.z;
     let groundY = 0;
-    if (this.interiors.isIndoors() && this.interiors.bounds) {
-      // Solid interior collision against walls AND all desks/shelves/beds/sofas/NPCs
+
+    if (this.tourFlight?.active) {
+      if (!this.tourFlight.seated) {
+        const res = this.tourFlight.resolveCollision(nx, nz, 0.42);
+        this.player.x = res.x;
+        this.player.z = res.z;
+        this.player.y = this.tourFlight.origin.y;
+      }
+      groundY = this.tourFlight.origin.y;
+      this.isSwimming = false;
+      this.isUnderwater = false;
+    } else if (this.interiors.isIndoors() && this.interiors.bounds) {
       const res = this.interiors.resolveInteriorCollision(nx, nz, 0.52);
       this.player.x = res.x;
       this.player.z = res.z;
@@ -952,13 +1270,12 @@ class NuovaVitaGame {
       this.player.vy -= 18 * dt;
       this.player.y += this.player.vy * dt;
       if (this.player.y <= groundY) { this.player.y = groundY; this.player.vy = 0; this.player.onGround = true; }
+      this.isSwimming = false;
+      this.isUnderwater = false;
     } else {
-      // Solid outdoor collision against buildings, trees, rocks, guardrails, fences, streetlamps...
       const wRes = this.world.resolveWallCollision(nx, nz, 0.6);
-      // ...AND solid collision against ALL parked & moving vehicles!
       const vRes = this.vehicles.resolveEntityAgainstVehicles(wRes.x, wRes.z, 0.56);
       let px = vRes.x, pz = vRes.z;
-      // ...AND solid separation against outdoor NPCs so you never clip through people!
       for (const n of this.npcs) {
         if (n.fallen || !n.rig.root.visible) continue;
         const ndx = px - n.x, ndz = pz - n.z;
@@ -970,7 +1287,6 @@ class NuovaVitaGame {
           pz += (ndz / d) * (minD - d);
         }
       }
-      // Re-clamp against walls in case a vehicle pushed player toward a wall
       const finalRes = this.world.resolveWallCollision(px, pz, 0.58);
       this.player.x = finalRes.x;
       this.player.z = finalRes.z;
@@ -983,36 +1299,84 @@ class NuovaVitaGame {
       const onSidewalk = Math.abs(this.player.x) <= 338 && Math.abs(this.player.z) <= 338 &&
         Math.abs(this.player.x - Math.round(this.player.x / 66) * 66) > 7.2 &&
         Math.abs(this.player.z - Math.round(this.player.z / 66) * 66) > 7.2;
-      groundY = getTerrainHeight(this.player.x, this.player.z) + (onSidewalk ? 0.22 : 0);
-      if (inp.jump && this.player.onGround) { this.player.vy = 6.8; this.player.onGround = false; }
-      this.player.vy -= 18 * dt;
-      this.player.y += this.player.vy * dt;
-      if (this.player.y <= groundY) { this.player.y = groundY; this.player.vy = 0; this.player.onGround = true; }
+      groundY = getSurfaceHeight(this.player.x, this.player.z) + (onSidewalk ? 0.22 : 0);
+
+      // Swimming & Diving (#117, #118, #184)
+      const wY = waterHeight(this.player.x, this.player.z, this._elapsedSec);
+      const wasSwimming = this.isSwimming;
+      this.isSwimming = (groundY < SEA_LEVEL - 0.55);
+
+      if (this.isSwimming) {
+        if (!wasSwimming) {
+          this.sound.playWaterSplash();
+          this.ui.showToast('Nuoto nel Mar Mediterraneo • Tieni SCATTO per immergerti!');
+        }
+        if (inp.sprint || inp.descend) {
+          this.player.y = Math.max(groundY + 0.5, this.player.y - 3.0 * dt);
+        } else if (inp.jump || inp.climb) {
+          this.player.y = Math.min(wY - 0.85, this.player.y + 3.4 * dt);
+        } else {
+          // Gentle buoyancy toward surface
+          const surfaceY = wY - 0.92;
+          this.player.y += (surfaceY - this.player.y) * Math.min(1, dt * 3.5);
+        }
+        this.player.vy = 0;
+        this.player.onGround = false;
+
+        const headY = this.player.y + 1.45;
+        this.isUnderwater = headY < wY - 0.08;
+        if (this.isUnderwater) {
+          this.oxygen = Math.max(0, this.oxygen - 8.5 * dt);
+          this._bubbleTimer += dt;
+          if (this._bubbleTimer >= 0.35) { // 1 bubble every 0.35s (#118)
+            this._bubbleTimer = 0;
+            this._spawnUnderwaterBubble(this.player.x, headY, this.player.z);
+          }
+          if (this.oxygen <= 0) {
+            this.damagePlayer(6 * dt);
+          }
+        } else {
+          this.oxygen = Math.min(100, this.oxygen + 26 * dt);
+        }
+      } else {
+        this.isUnderwater = false;
+        this.oxygen = Math.min(100, this.oxygen + 35 * dt);
+        if (inp.jump && this.player.onGround) { this.player.vy = 6.8; this.player.onGround = false; }
+        this.player.vy -= 18 * dt;
+        this.player.y += this.player.vy * dt;
+        if (this.player.y <= groundY) { this.player.y = groundY; this.player.vy = 0; this.player.onGround = true; }
+      }
     }
 
-    // Actual planar speed eliminates foot sliding against walls or when stationary (#52)
-    const actualSpeed = dt > 0.0005 ? Math.hypot(this.player.x - prevX, this.player.z - prevZ) / dt : 0;
+    const stepDist = Math.hypot(this.player.x - prevX, this.player.z - prevZ);
+    if (this.state.stats && !this.interiors.isIndoors()) {
+      this.state.stats.kmPercorsi = (this.state.stats.kmPercorsi || 0) + stepDist / 1000;
+    }
+
+    const actualSpeed = dt > 0.0005 ? stepDist / dt : 0;
     this.player.speed = actualSpeed;
 
     this.playerRig.root.position.set(this.player.x, this.player.y, this.player.z);
     this.playerRig.root.rotation.y = this.player.yaw;
     if (this.playerRig.contactShadow) {
+      this.playerRig.contactShadow.visible = !this.isSwimming;
       this.playerRig.contactShadow.position.y = (groundY - this.player.y) / 0.91 + 0.035;
     }
-    this.playerRig.animate(dt, actualSpeed, this.ui.input.fire || this.fireCooldown > 0, false);
+    this.playerRig.animate(dt, actualSpeed, this.ui.input.fire || this.fireCooldown > 0, false, false, this.isSwimming, this.isUnderwater);
   }
 
   _updateOutdoorNpcs(dt) {
-    if (this.interiors.isIndoors()) return;
+    if (this.interiors.isIndoors() || this.tourFlight?.active) return;
 
-    // Cleanly re-board dismounted patrol officers if their car resumed driving or wanted cleared
     for (const v of this.vehicles.vehicles) {
       if (v.type === 'polizia' && v.policeState !== 'dismounted' && v.dismountedOfficers && v.dismountedOfficers.length > 0) {
         this._despawnPatrolCarOfficers(v);
       }
     }
 
-    // Dynamic NPC Density LOD (respects Graphics Settings maxNpcs cap!)
+    const nearValverde = Math.hypot(this.player.x - 0, this.player.z - (-900)) < 175;
+    const nearPietralta = Math.hypot(this.player.x - 935, this.player.z - 0) < 175;
+
     const civList = [];
     for (let i = 0; i < this.npcs.length; i++) {
       const n = this.npcs[i];
@@ -1022,7 +1386,8 @@ class NuovaVitaGame {
     }
     civList.sort((a, b) => a.dSq - b.dSq);
     const activeCivSet = new Set();
-    for (let i = 0; i < Math.min(this.maxNpcs || 20, civList.length); i++) {
+    const cap = Math.max(nearValverde || nearPietralta ? 12 : 10, this.maxNpcs || 20);
+    for (let i = 0; i < Math.min(cap, civList.length); i++) {
       activeCivSet.add(civList[i].n);
     }
 
@@ -1039,7 +1404,7 @@ class NuovaVitaGame {
           const decay = Math.exp(-5.5 * dt);
           n.knockVx *= decay;
           n.knockVz *= decay;
-          n.rig.root.position.set(n.x, getTerrainHeight(n.x, n.z), n.z);
+          n.rig.root.position.set(n.x, getSurfaceHeight(n.x, n.z), n.z);
         }
         n.rig.animate(dt, 0, false, true);
         n.respawnTimer -= dt;
@@ -1058,8 +1423,8 @@ class NuovaVitaGame {
       const distP = Math.hypot(this.player.x - n.x, this.player.z - n.z);
       if (n.role === 'police') nearestOfficerDist = Math.min(nearestOfficerDist, distP);
 
-      // Mobile GPU/CPU LOD + Graphics Settings maxNpcs cap
-      if (n.role !== 'police' && (!activeCivSet.has(n) || distP > 125)) {
+      const zoneForced = (nearValverde && n.zoneTag === 'valverde') || (nearPietralta && n.zoneTag === 'pietralta');
+      if (n.role !== 'police' && !zoneForced && (!activeCivSet.has(n) || distP > 130)) {
         n.rig.root.visible = false;
         continue;
       }
@@ -1079,23 +1444,21 @@ class NuovaVitaGame {
           this.ui.showPoliceRadio(`${n.name}: Fermo! Polizia! Resta immobile per il controllo.`);
         }
         if (distP > 6.5) {
-          spd = 6.2; // Sprint pursuit on foot close enough for 8m arrest!
+          spd = 6.2;
           n.x -= Math.sin(n.yaw) * spd * dt;
           n.z -= Math.cos(n.yaw) * spd * dt;
         } else {
           spd = 0;
           aiming = true;
-          // Hold fire while player is standing still surrendering for arrest!
           const surrendering = !this.playerVehicle && this.player.speed < 0.5;
           if (!surrendering) {
             n.shootCd -= dt;
             if (n.shootCd <= 0) {
               n.shootCd = Math.max(0.75, 1.85 - this.state.wantedLevel * 0.18);
               this.sound.playGunshot('pistol');
-              this._spawnTracer(
-                new THREE.Vector3(n.x, getTerrainHeight(n.x, n.z) + 1.48, n.z),
-                new THREE.Vector3(this.player.x, this.player.y + 1.2, this.player.z)
-              );
+              this._tmpOrigin.set(n.x, getSurfaceHeight(n.x, n.z) + 1.48, n.z);
+              this._tmpEnd.set(this.player.x, this.player.y + 1.2, this.player.z);
+              this._spawnTracer(this._tmpOrigin, this._tmpEnd);
               this.damagePlayer(6 + this.state.wantedLevel * 2);
             }
           }
@@ -1105,9 +1468,7 @@ class NuovaVitaGame {
         talking = true;
         n.talkTimer -= dt;
         n.yaw = Math.atan2(-(this.player.x - n.x), -(this.player.z - n.z));
-        if (n.talkTimer <= 0 || distP > 8.5) {
-          n.state = 'stroll';
-        }
+        if (n.talkTimer <= 0 || distP > 8.5) n.state = 'stroll';
       } else if (n.state === 'flee') {
         spd = 6.8;
         n.fleeTimer -= dt;
@@ -1115,11 +1476,9 @@ class NuovaVitaGame {
         n.z -= Math.cos(n.yaw) * spd * dt;
         if (n.fleeTimer <= 0) n.state = 'stroll';
       } else {
-        // Reactively dodge fast approaching vehicles!
         let dodged = false;
         if (this.playerVehicle && !this.playerVehicle.airborne && Math.abs(this.playerVehicle.speed) > 6 && distP < 12) {
-          const awayYaw = Math.atan2(-(n.x - this.playerVehicle.x), -(n.z - this.playerVehicle.z));
-          n.yaw = awayYaw;
+          n.yaw = Math.atan2(-(n.x - this.playerVehicle.x), -(n.z - this.playerVehicle.z));
           spd = 5.4;
           n.x -= Math.sin(n.yaw) * spd * dt;
           n.z -= Math.cos(n.yaw) * spd * dt;
@@ -1127,29 +1486,22 @@ class NuovaVitaGame {
         }
 
         if (!dodged && n.walkAxis) {
-          // SIDEWALK & TRAFFIC-LIGHT-COMPLIANT PEDESTRIAN WALKING!
           const nx = n.walkAxis === 'ns' ? n.x : n.x + n.walkDir * spd * dt;
           const nz = n.walkAxis === 'ns' ? n.z + n.walkDir * spd * dt : n.z;
           const nextCoord = n.walkAxis === 'ns' ? nz : nx;
           const nearCross = Math.round(nextCoord / 66) * 66;
           const distToRoadCenter = Math.abs(nextCoord - nearCross);
-
-          // About to step off raised sidewalk curb onto a zebra crosswalk -> check Traffic Light!
           const curCoord = n.walkAxis === 'ns' ? n.z : n.x;
           const approachingCrosswalk = Math.abs(curCoord - nearCross) >= 8.2 && distToRoadCenter < 8.4;
           if (approachingCrosswalk && this.world.trafficLights && !this.world.trafficLights.isCrosswalkSafeForPedestrian(n.x, n.z, n.walkAxis)) {
             n.state = 'wait_light';
-            spd = 0; // Respect red crosswalk light right on the sidewalk curb!
+            spd = 0;
           } else {
             n.state = 'stroll';
             n.x = nx;
             n.z = nz;
-            n.yaw = n.walkAxis === 'ns'
-              ? (n.walkDir > 0 ? Math.PI : 0)
-              : (n.walkDir > 0 ? -Math.PI / 2 : Math.PI / 2);
-            if (Math.abs(nextCoord) > 295) {
-              n.walkDir *= -1;
-            }
+            n.yaw = n.walkAxis === 'ns' ? (n.walkDir > 0 ? Math.PI : 0) : (n.walkDir > 0 ? -Math.PI / 2 : Math.PI / 2);
+            if (Math.abs(nextCoord) > 295) n.walkDir *= -1;
           }
         } else if (!dodged) {
           n.wanderTimer -= dt;
@@ -1171,7 +1523,7 @@ class NuovaVitaGame {
           } else {
             const nx = n.x - Math.sin(n.yaw) * spd * dt;
             const nz = n.z - Math.cos(n.yaw) * spd * dt;
-            if (Math.hypot(nx - n.homeX, nz - n.homeZ) < 28) {
+            if (Math.hypot(nx - n.homeX, nz - n.homeZ) < 28 && getSurfaceHeight(nx, nz) > SEA_LEVEL + 0.1) {
               n.x = nx; n.z = nz;
             } else {
               n.yaw = Math.atan2(-(n.homeX - n.x), -(n.homeZ - n.z));
@@ -1180,7 +1532,6 @@ class NuovaVitaGame {
         }
       }
 
-      // Solid collision for every NPC against buildings/props AND vehicles!
       const wRes = this.world.resolveWallCollision(n.x, n.z, 0.55);
       if (wRes.hit) {
         n.yaw += Math.PI * 0.75;
@@ -1195,10 +1546,10 @@ class NuovaVitaGame {
         n.hitCooldown = 2.0;
         n.fallen = true;
         n.hp = 0;
-        n.respawnTimer = 24;
-        // Visible knockback impulse along hitting vehicle motion + noticeable vehicle slowdown
+        n.respawnTimer = 8.0; // Stay 8s clear of road (#116)
         n.knockVx = (hitV.vx || 0) * 0.62;
         n.knockVz = (hitV.vz || 0) * 0.62;
+        this._pushNpcClearOfRoad(n);
         hitV.vx *= 0.85;
         hitV.vz *= 0.85;
         hitV.speed *= 0.85;
@@ -1213,18 +1564,17 @@ class NuovaVitaGame {
         continue;
       }
 
-      // Elevate foot position cleanly onto raised Metropoli sidewalks (+22cm) when off asphalt
       const onSidewalk = Math.abs(n.x) <= 338 && Math.abs(n.z) <= 338 &&
         Math.abs(n.x - Math.round(n.x / 66) * 66) > 7.4 &&
         Math.abs(n.z - Math.round(n.z / 66) * 66) > 7.4;
-      const baseY = getTerrainHeight(n.x, n.z) + (onSidewalk ? 0.22 : 0);
+      const baseY = getSurfaceHeight(n.x, n.z) + (onSidewalk ? 0.22 : 0);
       n.rig.root.position.set(n.x, baseY, n.z);
       n.rig.root.rotation.y = n.yaw;
       const actualNpcSpd = dt > 0.0005 ? Math.hypot(n.x - prevNpcX, n.z - prevNpcZ) / dt : 0;
       n.rig.animate(dt, actualNpcSpd, aiming, false, talking);
     }
 
-    // 3.0s Police Arrest on foot when standing still within 8m -> Instant On-Spot Fine + Wanted 0 (#46)
+    // 3.0s Police Arrest on foot within 8m
     if (this.state.wantedLevel > 0 && !this.playerVehicle && nearestOfficerDist <= 8.0 && this.player.speed < 0.5) {
       this.arrestTimer += dt;
       this.ui.updateArrestProgress(this.arrestTimer / 3.0);
@@ -1245,7 +1595,7 @@ class NuovaVitaGame {
           if (npc.role === 'police') npc.warnedOnce = false;
         }
         this.sound.playCashRegister();
-        this.ui.showToast(`Fermato dalla Polizia! Multa sul posto €${Math.round(fine)} • Wanted azzerato`);
+        this.ui.showToast(`Fermato dalla Polizia! Multa €${Math.round(fine)} • Wanted azzerato`);
         this.syncCloudNow();
       }
     } else {
@@ -1254,12 +1604,11 @@ class NuovaVitaGame {
     }
   }
 
-  // Dynamic Open-World Cash Rewards: sustained drift (+€35), clean high-speed overtake (+€45), new district (+€120) (#33)
   _updateDynamicRewards(dt, zoneName) {
     this.driftRewardCd = Math.max(0, this.driftRewardCd - dt);
     this.overtakeRewardCd = Math.max(0, this.overtakeRewardCd - dt);
 
-    if (!this.interiors.isIndoors()) {
+    if (!this.interiors.isIndoors() && !this.tourFlight?.active) {
       const majorZones = ['Valverde', 'Pietralta', 'Aeroporto', 'Viadotto A4', 'Viadotto A1', 'Costa Sud'];
       if (majorZones.includes(zoneName) && !this.visitedZones.has(zoneName)) {
         this.visitedZones.add(zoneName);
@@ -1270,13 +1619,21 @@ class NuovaVitaGame {
     }
 
     const pv = this.playerVehicle;
-    if (!pv || pv.spec.isAircraft) {
+    if (!pv) {
       this.driftRewardTimer = 0;
       return;
     }
     const kmh = Math.abs(pv.speed) * 3.6;
+    if (this.state.stats) {
+      this.state.stats.kmPercorsi = (this.state.stats.kmPercorsi || 0) + (Math.abs(pv.speed) * dt) / 1000;
+      if (kmh > (this.state.stats.velMax || 0)) this.state.stats.velMax = Math.round(kmh);
+    }
 
-    // 1. Sustained drift > 1.4s at > 40 km/h
+    if (pv.spec.isAircraft || pv.type === 'boat') {
+      this.driftRewardTimer = 0;
+      return;
+    }
+
     if (pv.isDrifting && kmh > 40 && this.driftRewardCd <= 0) {
       this.driftRewardTimer += dt;
       if (this.driftRewardTimer >= 1.4) {
@@ -1290,7 +1647,6 @@ class NuovaVitaGame {
       this.driftRewardTimer = Math.max(0, this.driftRewardTimer - dt * 2.0);
     }
 
-    // 2. Clean high-speed overtake (> 80 km/h passing AI traffic within 4.6m without impact)
     if (kmh > 80 && this.overtakeRewardCd <= 0 && this.vehicles.lastImpactIntensity < 0.05) {
       for (const other of this.vehicles.vehicles) {
         if (other === pv || !other.ai || !other.lodActive || other.airborne) continue;
@@ -1306,14 +1662,13 @@ class NuovaVitaGame {
     }
   }
 
-  _updateMissionCheck() {
-    if (this.interiors.isIndoors()) return;
+  _updateMissionCheck(dt) {
+    if (this.interiors.isIndoors() || this.tourFlight?.active) return;
 
-    // Free GPS waypoint completion using planar distance (works smoothly on elevated viaducts too!)
-    if (this.world.gpsTarget && !this.activeMission) {
+    if (this.world.gpsTarget && !this.activeMission && !this.activities.activeRace) {
       const wp = this.world.gpsTarget;
       const wpDist = Math.hypot(this.player.x - wp.x, this.player.z - wp.z);
-      if (wpDist < 28) {
+      if (wpDist < 26) {
         this.world.setGpsTarget(null);
         this.sound.playNpcGreet();
         this.ui.showToast(`📍 Arrivato a destinazione: ${wp.name}`);
@@ -1322,8 +1677,29 @@ class NuovaVitaGame {
 
     if (!this.activeMission) return;
     const m = this.activeMission;
+    if (m.timeLeft !== undefined) {
+      m.timeLeft -= dt;
+      if (m.timeLeft <= 0) {
+        this.activeMission = null;
+        this.world.setGpsTarget(null);
+        this.ui.showToast('Tempo scaduto! Missione annullata.');
+        return;
+      }
+    }
+
     const dist = Math.hypot(this.player.x - m.x, this.player.z - m.z);
-    if (dist < 11.5) {
+    if (dist < 12.5) {
+      if (m.type === 'multi_stop' && m.stops && m.stopIdx + 1 < m.stops.length) {
+        m.stopIdx += 1;
+        const nxt = m.stops[m.stopIdx];
+        m.x = nxt.x; m.z = nxt.z;
+        m.title = `Tappa ${m.stopIdx + 1}/${m.stops.length}: ${nxt.label}`;
+        this.world.setGpsTarget({ name: m.title, x: m.x, z: m.z });
+        this.sound.playCollectible();
+        this.ui.showToast(`Tappa completata! Prossima: ${nxt.label}`);
+        return;
+      }
+
       this.activeMission = null;
       this.world.setGpsTarget(null);
       if (m.type === 'crime') {
@@ -1335,30 +1711,32 @@ class NuovaVitaGame {
       } else {
         this.workedToday = true;
         this.addBankMoney(m.reward, m.title);
-        this.state.reputation += (m.rep || 3);
+        this.state.reputation += (m.rep || 4);
+        if (this.state.stats) this.state.stats.lavoriCompletati = (this.state.stats.lavoriCompletati || 0) + 1;
         this.sound.playCashRegister();
-        this.ui.showToast(`Lavoro completato: +€${m.reward} netti e +${m.rep} Reputazione!`);
+        this.ui.showToast(`Stipendio netto +€${m.reward} • Tasse -10% (+${m.rep || 4} REP)`);
       }
       this.syncCloudNow();
     }
   }
 
   _updateCamera(dt) {
+    if (this.activities.isCutsceneActive()) return;
+
     const { dx, dy } = this.ui.consumeCameraDelta();
     this.cameraYaw -= dx;
     this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + dy, -0.45, 0.85);
 
+    const activeBounds = this.tourFlight?.active ? this.tourFlight.bounds : (this.interiors.isIndoors() ? this.interiors.bounds : null);
     let targetFov = 62;
+
     if (this.playerVehicle) {
       const v = this.playerVehicle;
-      // Only flip chase camera to rear-view after reversing continuously > 0.6s at > 8 km/h
-      if (v.speed < -2.22) {
-        this.reverseCamTimer += dt;
-      } else {
-        this.reverseCamTimer = 0;
-      }
+      if (v.speed < -2.22) this.reverseCamTimer += dt; else this.reverseCamTimer = 0;
 
-      if (Math.abs(dx) < 0.0005 && Math.abs(v.speed) > 1.0) {
+      // Auto-recenter behind vehicle 1.6s after user releases right-side look drag (#162)
+      const sinceLook = (performance.now() - (this.ui.lastLookEndTime || 0)) / 1000;
+      if (Math.abs(dx) < 0.0005 && Math.abs(v.speed) > 1.0 && sinceLook > 1.6) {
         const targetYaw = v.heading + (this.reverseCamTimer >= 0.6 ? Math.PI : 0);
         let diff = targetYaw - this.cameraYaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
@@ -1368,11 +1746,8 @@ class NuovaVitaGame {
 
       const camH = v.spec.camH || 2.8;
       const dist = v.spec.camDist || 8.4;
-      // Raise camera pivot smoothly on uphill ramps/hills so road crest never blocks the vehicle!
       const pitchSlope = v.surfacePitch || 0;
-      const uphillLift = pitchSlope > 0.08
-        ? THREE.MathUtils.clamp((pitchSlope - 0.08) * 6.5, 0, 1.35)
-        : 0;
+      const uphillLift = pitchSlope > 0.08 ? THREE.MathUtils.clamp((pitchSlope - 0.08) * 6.5, 0, 1.35) : 0;
 
       this._camTarget.set(v.x, v.y + camH * 0.62 + uphillLift * 0.35, v.z);
       this._camDesired.set(
@@ -1380,37 +1755,45 @@ class NuovaVitaGame {
         v.y + camH + uphillLift + Math.sin(this.cameraPitch) * dist,
         v.z + Math.cos(this.cameraYaw) * dist * Math.cos(this.cameraPitch)
       );
-      // Anti-clipping clearance above ramp/hill geometry
-      const minCamY = getTerrainHeight(this._camDesired.x, this._camDesired.z) + 2.2;
+      const minCamY = getSurfaceHeight(this._camDesired.x, this._camDesired.z) + 2.2;
       if (this._camDesired.y < minCamY) this._camDesired.y = minCamY;
       targetFov = 62 + Math.min(9.5, Math.abs(v.speed) * 0.2);
     } else {
       this.reverseCamTimer = 0;
-      const dist = this.interiors.isIndoors() ? 4.2 : 5.4;
+      // Gentle auto-recenter behind walking player 1.6s after look release (#162)
+      const sinceLook = (performance.now() - (this.ui.lastLookEndTime || 0)) / 1000;
+      if (!activeBounds && this.player.speed > 1.2 && Math.abs(dx) < 0.0005 && sinceLook > 1.6) {
+        let diff = (this.player.yaw + Math.PI) - this.cameraYaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.cameraYaw += diff * (1 - Math.exp(-1.8 * dt));
+      }
+
+      const dist = this.tourFlight?.active ? 2.4 : (activeBounds ? 3.8 : 5.4);
       this._camTarget.set(this.player.x, this.player.y + 1.55, this.player.z);
       this._camDesired.set(
         this.player.x + Math.sin(this.cameraYaw) * dist * Math.cos(this.cameraPitch),
-        this.player.y + 1.9 + Math.sin(this.cameraPitch) * dist,
+        this.player.y + (activeBounds ? 1.7 : 1.9) + Math.sin(this.cameraPitch) * dist,
         this.player.z + Math.cos(this.cameraYaw) * dist * Math.cos(this.cameraPitch)
       );
-      if (!this.interiors.isIndoors()) {
-        const minCamY = getTerrainHeight(this._camDesired.x, this._camDesired.z) + 0.9;
-        if (this._camDesired.y < minCamY) this._camDesired.y = minCamY;
+      if (activeBounds) {
+        this._clampCameraInsideBounds(this._camDesired, activeBounds);
+      } else {
+        const minCamY = Math.max(SEA_LEVEL - 2.5, getSurfaceHeight(this._camDesired.x, this._camDesired.z) + 0.9);
+        if (!this.isUnderwater && this._camDesired.y < minCamY) this._camDesired.y = minCamY;
       }
     }
 
-    // Smooth dynamic FOV for speed sensation
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 5));
       this.camera.updateProjectionMatrix();
     }
 
-    // Smooth 0.35s camera transition when entering/exiting vehicles (#54)
     if (this.camTransitionTimer > 0) this.camTransitionTimer = Math.max(0, this.camTransitionTimer - dt);
-    const lerpRate = this.camTransitionTimer > 0 ? 6.5 : 11.0;
+    const lerpRate = activeBounds ? 14.0 : (this.camTransitionTimer > 0 ? 6.5 : 11.0);
     this.camera.position.lerp(this._camDesired, Math.min(1, dt * lerpRate));
+    if (activeBounds) this._clampCameraInsideBounds(this.camera.position, activeBounds);
 
-    // Timed camera shake (Zone 2 & Zone 3 Jet impacts) + general car crash shake
     if (this._activeShakeDur > 0) {
       this._activeShakeDur = Math.max(0, this._activeShakeDur - dt);
       const a = this._activeShakeAmp;
@@ -1426,45 +1809,58 @@ class NuovaVitaGame {
   }
 
   _loop() {
-    requestAnimationFrame(() => this._loop());
     const dt = Math.min(0.05, this.clock.getDelta());
     if (this.paused) return;
+    this._elapsedSec += dt;
 
     this.graphics.tickFps(dt, this);
+    this.ui.input.invertPitch = Boolean(this.graphics.invertFlightPitch);
 
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     if (this.ui.input.fire && this.currentWeaponId === 'smg' && this.fireCooldown <= 0) {
       this.fireWeapon();
     }
 
-    // Update player & vehicles
     if (this.playerVehicle) {
       this.player.x = this.playerVehicle.x;
       this.player.y = this.playerVehicle.y;
       this.player.z = this.playerVehicle.z;
-    } else if (!this.ui.isModalOpen && !this.phone.isOpen && !this._crashLock) {
+    } else if (!this.ui.isModalOpen && !this.phone.isOpen && !this._crashLock && !this.activities.isCutsceneActive()) {
       this._updatePlayerOnFoot(dt);
     }
 
-    const focusPos = this._camTarget.set(this.player.x, this.player.y, this.player.z);
-    const { parts, meta, isNight, isDark } = this.weather.update(dt, focusPos, this.interiors.isIndoors());
-
-    // Controlled bloom so vehicles, ramps, and lights remain crisp
-    if (this.bloomPass) {
-      this.bloomPass.strength = this.interiors.isIndoors() ? 0.16 : 0.25;
+    // Update rising underwater bubbles
+    for (const b of this._bubbles) {
+      if (b.ttl > 0) {
+        b.ttl -= dt;
+        b.mesh.position.y += b.vy * dt;
+        if (b.ttl <= 0 || b.mesh.position.y >= SEA_LEVEL) b.mesh.visible = false;
+      }
     }
 
-    this.vehicles.update(
-      dt,
-      this.playerVehicle,
-      this.ui.input,
-      this.player,
-      this.state.wantedLevel,
-      isDark || isNight,
-      this.weather.weather,
-      this.weather.wetness,
-      this.npcs
-    );
+    const focusPos = this._camTarget.set(this.player.x, this.player.y, this.player.z);
+    const inAnyInterior = this.interiors.isIndoors() || this.tourFlight?.active;
+    const { parts, meta, isNight, isDark } = this.weather.update(dt, focusPos, inAnyInterior);
+
+    if (this.bloomPass) {
+      this.bloomPass.strength = inAnyInterior ? 0.14 : 0.24;
+    }
+
+    if (!this.tourFlight?.active) {
+      this.vehicles.update(
+        dt,
+        this.playerVehicle,
+        this.ui.input,
+        this.player,
+        this.state.wantedLevel,
+        isDark || isNight,
+        this.weather.weather,
+        this.weather.wetness,
+        this.npcs
+      );
+    } else {
+      this.tourFlight.update(dt);
+    }
 
     if (this.vehicles.cameraShakeRequest) {
       this._activeShakeAmp = this.vehicles.cameraShakeRequest.amp;
@@ -1474,18 +1870,24 @@ class NuovaVitaGame {
 
     if (this.vehicles.lastImpactIntensity > 0.22) {
       this.cameraShake = Math.max(this.cameraShake, this.vehicles.lastImpactIntensity * 0.6);
+      this.ui.vibrate?.(Math.min(55, Math.round(this.vehicles.lastImpactIntensity * 60)));
       if (this.vehicles.lastImpactIntensity > 0.45) {
         this._triggerCivilianPanic(this.player.x, this.player.z, 22);
       }
     }
 
     this.world.updateDoors(dt, this.player);
-    this.interiors.update(dt);
+    this.interiors.update(dt, {
+      weatherLabel: meta.label,
+      wantedLevel: this.state.wantedLevel,
+      timeStr: `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`
+    });
     this._updateOutdoorNpcs(dt);
-    this._updateMissionCheck();
+    this.npcAI.update();
+    this.activities.update(dt);
+    this._updateMissionCheck(dt);
     this._updateCamera(dt);
 
-    // Update tracers
     for (const t of this.tracers) {
       if (t.ttl > 0) {
         t.ttl -= dt;
@@ -1493,48 +1895,46 @@ class NuovaVitaGame {
       }
     }
 
-    // Procedural Web Audio update (Jet turbine vs 5-speed RPM engine + tire screech + balanced sirens)
-    const isIndoors = this.interiors.isIndoors();
-    const isUiOpen = this.ui.isModalOpen || this.phone.isOpen || this.graphics.isOpen;
-    const inHosp = isIndoors && (this.interiors.activeBuilding.type === 'hospital' || this.interiors.activeBuilding.type === 'er');
-    const sirenInfo = this.vehicles.getNearestActiveSirenInfo(this.player.x, this.player.z, this.playerVehicle, this.state.wantedLevel);
-    this.sound.update(dt, {
-      inVehicle: Boolean(this.playerVehicle),
-      isAircraft: Boolean(this.playerVehicle && this.playerVehicle.spec.isAircraft),
-      isAirborne: Boolean(this.playerVehicle && this.playerVehicle.airborne),
-      speedKmh: this.playerVehicle ? Math.abs(this.playerVehicle.speed) * 3.6 : 0,
-      engineRpm: this.playerVehicle ? this.playerVehicle.rpm : 0.2,
-      gear: this.playerVehicle ? this.playerVehicle.gear : 1,
-      throttle: this.playerVehicle && this.ui.input.forward ? 1 : 0,
-      isDrifting: Boolean(this.playerVehicle && this.playerVehicle.isDrifting),
-      isBraking: Boolean(this.playerVehicle && this.playerVehicle.braking),
-      slipAngle: this.playerVehicle ? (this.playerVehicle.slipAngle || 0) : 0,
-      rainIntensity: meta.rain,
-      sirenVolume: sirenInfo.volume,
-      sirenType: sirenInfo.type,
-      inHospital: inHosp,
-      isIndoors,
-      isUiOpen
-    });
+    // Audio update (unless tourFlight handles cabin engine audio)
+    if (!this.tourFlight?.active) {
+      const isIndoors = this.interiors.isIndoors();
+      const isUiOpen = this.ui.isModalOpen || this.phone.isOpen || this.graphics.isOpen;
+      const inHosp = isIndoors && (this.interiors.activeBuilding.type === 'hospital' || this.interiors.activeBuilding.type === 'er');
+      const sirenInfo = this.vehicles.getNearestActiveSirenInfo(this.player.x, this.player.z, this.playerVehicle, this.state.wantedLevel);
+      const pv = this.playerVehicle;
+      this.sound.update(dt, {
+        inVehicle: Boolean(pv),
+        isAircraft: Boolean(pv && pv.spec.isAircraft),
+        isAirborne: Boolean(pv && pv.airborne),
+        engineSound: pv ? (pv.spec.engineSound || (pv.spec.isAircraft ? 'jet' : pv.type === 'boat' ? 'boat' : 'car')) : 'car',
+        speedKmh: pv ? Math.abs(pv.speed) * 3.6 : 0,
+        engineRpm: pv ? pv.rpm : 0.2,
+        gear: pv ? pv.gear : 1,
+        throttle: pv && this.ui.input.forward ? 1 : 0,
+        isDrifting: Boolean(pv && pv.isDrifting),
+        isBraking: Boolean(pv && pv.braking),
+        slipAngle: pv ? (pv.slipAngle || 0) : 0,
+        rainIntensity: meta.rain,
+        sirenVolume: sirenInfo.volume,
+        sirenType: sirenInfo.type,
+        inHospital: inHosp,
+        isIndoors,
+        isUiOpen
+      });
+    }
 
-    // HUD & Minimap + Dynamic Cash Rewards
-    const zone = this.interiors.isIndoors()
-      ? `${this.interiors.activeBuilding.name}${this.interiors.activeBuilding.type === 'tower' ? ` (${this.interiors.activeFloor === 30 ? 'T' : 'P' + this.interiors.activeFloor})` : ''}`
-      : getZoneName(this.player.x, this.player.z);
+    const zone = this.getCurrentZoneLabel();
     this._updateDynamicRewards(dt, zone);
-    this.ui.updateHud(parts, this.weather.weather, zone, this.getContextPrompt());
+    this.ui.updateHud(dt, parts, this.weather.weather, zone, this.getContextPrompt());
+    this.phone.tickLiveRefresh(dt);
 
-    // Periodic local auto-save every 35s
     this.autoSaveTimer += dt;
     if (this.autoSaveTimer >= 35) {
       this.autoSaveTimer = 0;
       this.syncCloudNow();
     }
 
-    // Keep canvas & camera synced with dynamic Android WebView layout
     this._syncViewportSize(false);
-
-    // Render with PBR + UnrealBloomPass (with automatic black-frame safety fallback)
     this._renderScene();
   }
 
@@ -1545,14 +1945,7 @@ class NuovaVitaGame {
       const bh = gl.drawingBufferHeight;
       if (bw < 4 || bh < 4) return false;
       const px = new Uint8Array(4);
-      const samples = [
-        [0.5, 0.5],
-        [0.5, 0.85],
-        [0.25, 0.5],
-        [0.75, 0.5],
-        [0.5, 0.2]
-      ];
-      for (const [fx, fy] of samples) {
+      for (const [fx, fy] of [[0.5, 0.5], [0.5, 0.85], [0.25, 0.5], [0.75, 0.5], [0.5, 0.2]]) {
         gl.readPixels(Math.floor(bw * fx), Math.floor(bh * fy), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
         if (px[0] > 2 || px[1] > 2 || px[2] > 2) return false;
       }
@@ -1570,18 +1963,15 @@ class NuovaVitaGame {
         this.renderer.render(this.scene, this.camera);
       }
 
-      // One-time visual self-check on early frames to guarantee WebGL never stays black on virtual GPUs
       this._framesRendered += 1;
       if (!this._renderSelfChecked && this._framesRendered === 4) {
         this._renderSelfChecked = true;
         if (this._isBackbufferAllBlack()) {
           if (this.useComposer) {
-            console.warn('Composer produced black frame; switching to direct PBR renderer.');
             this.useComposer = false;
             this.renderer.render(this.scene, this.camera);
           }
           if (this._isBackbufferAllBlack()) {
-            console.warn('Direct render still black; resetting environment/shadowMap for compatibility.');
             this.scene.environment = null;
             this.renderer.shadowMap.enabled = false;
             this.renderer.render(this.scene, this.camera);

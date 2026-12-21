@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import { createHumanoidRig } from './vehicles.js';
 
+// Anti-Clipping Multi-Room Interiors (#141-#152, #198, #200, #201, #207)
+// - THREE.DoubleSide on ALL walls/floors/ceilings/partitions + outer opaque containment shell
+// - Exposes strict `this.bounds = { minX, maxX, minZ, maxZ, floorY, ceilY, y }` for camera clamping
+// - Dedicated Airport Terminal (Departures Gate -> Guided Tour Flight), Dealership, Nautical Shop
+// - Multi-room residential interiors (Starter Studio, Valverde Villa, Pietralta Rustic House, Tower P10 & P20)
+//   with Living Room + Interactive 3-Channel TV (10 Hz CanvasTexture), Bedroom (Sleep +8h), Enclosed Bathroom (Sink/Shower/WC)
+// - Tower Roof P30 panoramic binoculars & helipad
+
 function makeFloorTexture(style = 'tile', baseHex = '#2a3444', lineHex = '#1e293b') {
   const c = document.createElement('canvas');
   c.width = 256; c.height = 256;
@@ -10,7 +18,7 @@ function makeFloorTexture(style = 'tile', baseHex = '#2a3444', lineHex = '#1e293
 
   if (style === 'wood') {
     for (let y = 0; y < 256; y += 32) {
-      ctx.fillStyle = (y / 32) % 2 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.06)';
+      ctx.fillStyle = (y / 32) % 2 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.06)';
       ctx.fillRect(0, y, 256, 30);
       ctx.fillStyle = lineHex;
       ctx.fillRect(0, y + 30, 256, 2);
@@ -22,7 +30,6 @@ function makeFloorTexture(style = 'tile', baseHex = '#2a3444', lineHex = '#1e293
       ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 256); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(256, i); ctx.stroke();
     }
-    // Subtle checkerboard sheen
     ctx.fillStyle = 'rgba(255,255,255,0.035)';
     for (let r = 0; r < 4; r++) {
       for (let col = 0; col < 4; col++) {
@@ -68,16 +75,34 @@ export class InteriorSystem {
     this.scene.add(this.interiorGroup);
 
     this.interactables = [];
-    this.furnitureColliders = []; // Solid AABBs so player cannot walk through desks/shelves/beds/sofas
+    this.furnitureColliders = [];
     this.npcs = [];
     this.bounds = null;
     this.elevatorDoors = null;
     this.doorOpen = 1;
     this.doorAnimating = false;
 
+    // Interactive 3-Channel Living Room TV (#201)
+    this.tvCanvas = document.createElement('canvas');
+    this.tvCanvas.width = 256;
+    this.tvCanvas.height = 144;
+    this.tvCtx = this.tvCanvas.getContext('2d');
+    this.tvTex = new THREE.CanvasTexture(this.tvCanvas);
+    this.tvTex.colorSpace = THREE.SRGBColorSpace;
+    this.tvMesh = null;
+    this.tvOn = false;
+    this.tvChannel = 1; // 1=Notizie, 2=Cartone 2D, 3=Film 21:9
+    this._tvTimer = 0;
+    this._tvAnimT = 0;
+
+    // Shower particle spray feedback
+    this.showerSpray = null;
+    this.showerTimer = 0;
+
     this._tileFloorTex = makeFloorTexture('tile', '#293548', '#172030');
     this._clinicFloorTex = makeFloorTexture('tile', '#cbd5e1', '#94a3b8');
-    this._woodFloorTex = makeFloorTexture('wood', '#5c4028', '#3e2a19');
+    this._woodFloorTex = makeFloorTexture('wood', '#6e4c2e', '#452e1b');
+    this._villaFloorTex = makeFloorTexture('tile', '#e7dfd5', '#cbbba6');
     this._exitSignTex = makeExitSignTexture();
   }
 
@@ -118,8 +143,8 @@ export class InteriorSystem {
     this.clearInterior();
     return {
       x: b.entryX,
-      y: 0,
-      z: b.entryZ + 1.6
+      y: this.world.getSurfaceHeight(b.entryX, b.entryZ + 1.8),
+      z: b.entryZ + 1.8
     };
   }
 
@@ -133,9 +158,32 @@ export class InteriorSystem {
     this.activeBuilding = null;
     this.bounds = null;
     this.elevatorDoors = null;
+    this.tvMesh = null;
+    this.showerSpray = null;
+    this.showerTimer = 0;
   }
 
-  // Register solid furniture bounding box so player cannot pass through any interior prop
+  toggleTv() {
+    this.tvOn = !this.tvOn;
+    this.sound?.playTvClick();
+    this._drawTvScreen(null);
+    return this.tvOn;
+  }
+
+  nextTvChannel() {
+    if (!this.tvOn) this.tvOn = true;
+    else this.tvChannel = (this.tvChannel % 3) + 1;
+    this.sound?.playTvClick();
+    this._drawTvScreen(null);
+    return this.tvChannel;
+  }
+
+  triggerShowerSpray() {
+    this.showerTimer = 2.4;
+    if (this.showerSpray) this.showerSpray.visible = true;
+    this.sound?.playShower();
+  }
+
   _addSolidBox(cx, cz, w, d) {
     this.furnitureColliders.push({
       minX: cx - w / 2,
@@ -176,37 +224,54 @@ export class InteriorSystem {
   _buildShell(cx, cy, cz, w, h, d, wallColor, floorTex, accentColor = 0x38bdf8, panoramicGlass = false, openRoof = false) {
     const floorMat = new THREE.MeshStandardMaterial({
       map: floorTex,
-      roughness: 0.78, // Matte-satin so Bloom never washes out interior floors
-      metalness: 0.06
+      roughness: 0.78,
+      metalness: 0.06,
+      side: THREE.DoubleSide
     });
-    const wallMat = new THREE.MeshStandardMaterial({ color: wallColor, roughness: 0.78, metalness: 0.05 });
-    const trimMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.5, metalness: 0.25 });
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: wallColor,
+      roughness: 0.78,
+      metalness: 0.05,
+      side: THREE.DoubleSide
+    });
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: accentColor,
+      roughness: 0.5,
+      metalness: 0.25,
+      side: THREE.DoubleSide
+    });
     const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x93c5fd, transparent: true, opacity: 0.22, roughness: 0.08, metalness: 0.1
+      color: 0x93c5fd, transparent: true, opacity: 0.22, roughness: 0.08, metalness: 0.1, side: THREE.DoubleSide
     });
 
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(w, 0.4, d), floorMat);
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 0.4, d + 0.6), floorMat);
     floor.position.set(cx, cy - 0.2, cz);
     floor.receiveShadow = true;
     this.interiorGroup.add(floor);
 
     if (!openRoof) {
-      const ceil = new THREE.Mesh(new THREE.BoxGeometry(w, 0.4, d), wallMat);
+      const ceil = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 0.4, d + 0.6), wallMat);
       ceil.position.set(cx, cy + h + 0.2, cz);
       this.interiorGroup.add(ceil);
 
-      // Balanced overhead interior lighting (warm & crisp without overexposing Bloom)
-      const lightA = new THREE.PointLight(0xfff6e8, 1.35, 30);
-      lightA.position.set(cx - w * 0.2, cy + h - 0.8, cz);
-      const lightB = new THREE.PointLight(0xeef6ff, 1.15, 30);
-      lightB.position.set(cx + w * 0.2, cy + h - 0.8, cz);
+      // Opaque outer containment shell (+0.5m each side) so camera never leaks into empty void (#198)
+      if (!panoramicGlass) {
+        const outerMat = new THREE.MeshBasicMaterial({ color: 0x0b1120, side: THREE.BackSide });
+        const outerBox = new THREE.Mesh(new THREE.BoxGeometry(w + 1.0, h + 1.0, d + 1.0), outerMat);
+        outerBox.position.set(cx, cy + h / 2, cz);
+        this.interiorGroup.add(outerBox);
+      }
+
+      const lightA = new THREE.PointLight(0xfff6e8, 1.35, 32);
+      lightA.position.set(cx - w * 0.22, cy + h - 0.8, cz);
+      const lightB = new THREE.PointLight(0xeef6ff, 1.15, 32);
+      lightB.position.set(cx + w * 0.22, cy + h - 0.8, cz);
       this.interiorGroup.add(lightA, lightB);
 
-      // Subtle architectural ceiling light bars (below Bloom threshold washout)
       for (const lx of [-w * 0.22, w * 0.22]) {
         const panel = new THREE.Mesh(
           new THREE.BoxGeometry(w * 0.26, 0.08, d * 0.12),
-          new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0xfff5e0, emissiveIntensity: 0.72 })
+          new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0xfff5e0, emissiveIntensity: 0.72, side: THREE.DoubleSide })
         );
         panel.position.set(cx + lx, cy + h - 0.06, cz);
         this.interiorGroup.add(panel);
@@ -227,7 +292,6 @@ export class InteriorSystem {
     wW.position.set(cx - w / 2, wallY, cz);
     this.interiorGroup.add(wN, wS, wE, wW);
 
-    // Wall accent trim strip & baseboards
     if (!panoramicGlass && !openRoof) {
       const stripN = new THREE.Mesh(new THREE.BoxGeometry(w - 0.5, 0.18, 0.08), trimMat);
       stripN.position.set(cx, cy + 1.15, cz - d / 2 + 0.2);
@@ -239,25 +303,37 @@ export class InteriorSystem {
     }
 
     this.bounds = {
-      minX: cx - w / 2 + 1.0,
-      maxX: cx + w / 2 - 1.0,
-      minZ: cz - d / 2 + 1.0,
-      maxZ: cz + d / 2 - 1.0,
+      minX: cx - w / 2 + 0.85,
+      maxX: cx + w / 2 - 0.85,
+      minZ: cz - d / 2 + 0.85,
+      maxZ: cz + d / 2 - 0.85,
+      floorY: cy,
+      ceilY: openRoof ? cy + 12 : cy + h,
       y: cy
     };
   }
 
+  _addPartitionWall(x, cy, z, w, h, d, color = 0xd6d3d1) {
+    const m = new THREE.Mesh(
+      new THREE.BoxGeometry(w, h, d),
+      new THREE.MeshStandardMaterial({ color, roughness: 0.78, side: THREE.DoubleSide })
+    );
+    m.position.set(x, cy + h / 2, z);
+    this.interiorGroup.add(m);
+    this._addSolidBox(x, z, w + 0.06, d + 0.06);
+  }
+
   _addExitDoorFrame(cx, cy, cz, d) {
     const zDoor = cz + d / 2 - 0.25;
-    const frameMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.5, roughness: 0.4 });
-    const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.38, roughness: 0.1 });
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.5, roughness: 0.4, side: THREE.DoubleSide });
+    const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.38, roughness: 0.1, side: THREE.DoubleSide });
     const door = new THREE.Mesh(new THREE.BoxGeometry(3.4, 3.2, 0.16), glassMat);
     door.position.set(cx, cy + 1.6, zDoor);
     const topBar = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.28, 0.3), frameMat);
     topBar.position.set(cx, cy + 3.3, zDoor);
     const sign = new THREE.Mesh(
       new THREE.BoxGeometry(2.1, 0.65, 0.12),
-      new THREE.MeshStandardMaterial({ map: this._exitSignTex, emissiveMap: this._exitSignTex, emissive: 0x22c55e, emissiveIntensity: 0.85 })
+      new THREE.MeshStandardMaterial({ map: this._exitSignTex, emissiveMap: this._exitSignTex, emissive: 0x22c55e, emissiveIntensity: 0.85, side: THREE.DoubleSide })
     );
     sign.position.set(cx, cy + 3.9, zDoor - 0.08);
     this.interiorGroup.add(door, topBar, sign);
@@ -280,24 +356,24 @@ export class InteriorSystem {
 
   _addInteractMarker(x, y, z, color = 0xf59e0b) {
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.65, 0.95, 24),
+      new THREE.RingGeometry(0.55, 0.85, 24),
       new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide })
     );
     ring.rotation.x = -Math.PI / 2;
-    ring.position.set(x, y + 0.06, z);
+    ring.position.set(x, y + 0.05, z);
     this.interiorGroup.add(ring);
   }
 
   _addDesk(x, y, z, w = 3.2, d = 1.1, color = 0x334155, withMonitor = false) {
     const m = new THREE.Mesh(
       new THREE.BoxGeometry(w, 1.05, d),
-      new THREE.MeshStandardMaterial({ color, roughness: 0.48, metalness: 0.2 })
+      new THREE.MeshStandardMaterial({ color, roughness: 0.48, metalness: 0.2, side: THREE.DoubleSide })
     );
     m.position.set(x, y + 0.525, z);
     m.castShadow = true;
     const top = new THREE.Mesh(
       new THREE.BoxGeometry(w + 0.14, 0.1, d + 0.14),
-      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.35, metalness: 0.3 })
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.35, metalness: 0.3, side: THREE.DoubleSide })
     );
     top.position.set(x, y + 1.08, z);
     this.interiorGroup.add(m, top);
@@ -328,8 +404,8 @@ export class InteriorSystem {
 
   _addElevatorCabin(cx, cy, cz) {
     const cab = new THREE.Group();
-    const steelMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.75, roughness: 0.28 });
-    const doorMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.8, roughness: 0.22 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.75, roughness: 0.28, side: THREE.DoubleSide });
+    const doorMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.8, roughness: 0.22, side: THREE.DoubleSide });
 
     const frame = new THREE.Mesh(new THREE.BoxGeometry(3.6, 3.6, 2.8), steelMat);
     frame.position.set(0, 1.8, -1.6);
@@ -353,6 +429,273 @@ export class InteriorSystem {
     this.doorAnimating = true;
   }
 
+  // Multi-room apartment / house furnishings: Living Room + Interactive 3-Channel TV, Bedroom, Enclosed Bathroom (#200, #201)
+  _buildMultiRoomHome(cx, cy, cz, w, h, d, style = 'studio', hasElevator = false) {
+    const partCol = style === 'villa' ? 0xf1ece4 : style === 'rustic' ? 0xe7d8c5 : 0xcbd5e1;
+
+    // Partition walls separating Bedroom (East-North) & Enclosed Bathroom (West-North) with >= 1.9m doorways
+    const zDiv = cz - 0.8;
+    // Left partition leaving doorway at x = cx - 4.2..cx - 2.2
+    this._addPartitionWall(cx - w / 2 + 2.2, cy, zDiv, 4.4, h, 0.24, partCol);
+    // Center spine wall separating Bathroom (West) and Bedroom (East) from zDiv to north wall (leave space if tower elevator at cx)
+    if (!hasElevator) {
+      this._addPartitionWall(cx, cy, cz - d / 4 - 0.4, 0.24, h, d / 2 - 0.8, partCol);
+      // Right partition leaving doorway at x = cx + 2.2..cx + 4.2
+      this._addPartitionWall(cx + w / 2 - 2.2, cy, zDiv, 4.4, h, 0.24, partCol);
+    } else {
+      // Tower suite/penthouse: elevator sits at (cx, cz - 8.2), so put bathroom West & bedroom East cleanly
+      this._addPartitionWall(cx - 4.2, cy, cz - 4.8, 0.24, h, 6.2, partCol);
+      this._addPartitionWall(cx + 4.2, cy, cz - 4.8, 0.24, h, 6.2, partCol);
+    }
+
+    // --- 1. LIVING ROOM (South half: Sofa, Coffee Table, Interactive 3-Channel TV) ---
+    const tvX = cx - 5.2;
+    const tvZ = cz + 2.2;
+    const tvStand = new THREE.Mesh(
+      new THREE.BoxGeometry(3.2, 0.72, 0.8),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, side: THREE.DoubleSide })
+    );
+    tvStand.position.set(tvX, cy + 0.36, tvZ);
+    const tvFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(2.6, 1.5, 0.14),
+      new THREE.MeshStandardMaterial({ color: 0x090d16, roughness: 0.35, metalness: 0.4 })
+    );
+    tvFrame.position.set(tvX, cy + 1.58, tvZ);
+    this.tvMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.4, 1.35),
+      new THREE.MeshBasicMaterial({ map: this.tvTex, side: THREE.DoubleSide })
+    );
+    this.tvMesh.position.set(tvX, cy + 1.58, tvZ + 0.09);
+    this.interiorGroup.add(tvStand, tvFrame, this.tvMesh);
+    this._addSolidBox(tvX, tvZ, 3.3, 0.9);
+    this._drawTvScreen(null);
+
+    const sofaCol = style === 'villa' ? 0x0369a1 : style === 'rustic' ? 0x9a3412 : 0x334155;
+    const sofa = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.85, 1.3), new THREE.MeshStandardMaterial({ color: sofaCol, roughness: 0.78 }));
+    sofa.position.set(tvX, cy + 0.42, tvZ + 3.6);
+    const sofaBack = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.7, 0.3), new THREE.MeshStandardMaterial({ color: sofaCol, roughness: 0.78 }));
+    sofaBack.position.set(tvX, cy + 0.95, tvZ + 4.1);
+    this.interiorGroup.add(sofa, sofaBack);
+    this._addSolidBox(tvX, tvZ + 3.6, 3.9, 1.4);
+
+    this._addInteractMarker(tvX, cy, tvZ + 1.45, 0x38bdf8);
+    this.interactables.push({
+      x: tvX, y: cy, z: tvZ + 1.45, radius: 2.3,
+      label: 'TV Soggiorno (Accendi/Spegni o Cambia Canale 1-3)',
+      action: { type: 'home_tv' }
+    });
+
+    // Kitchenette counter (East-South)
+    this._addDesk(cx + 6.4, cy, cz + 3.6, 3.4, 1.0, 0x475569, false);
+    this._addInteractMarker(cx + 4.2, cy, cz + 3.6, 0x22c55e);
+    this.interactables.push({
+      x: cx + 4.2, y: cy, z: cz + 3.6, radius: 2.2,
+      label: 'Angolo Caffè & Frigo (+25 Energia, +15 Salute)',
+      action: { type: 'home_kitchen' }
+    });
+
+    // --- 2. BEDROOM (East-North: Bed + Nightstand + Sleep +8h) ---
+    const bedX = cx + 6.4;
+    const bedZ = cz - 5.4;
+    const bedBase = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.65, 3.8), new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.7 }));
+    bedBase.position.set(bedX, cy + 0.32, bedZ);
+    const mattress = new THREE.Mesh(new THREE.BoxGeometry(2.75, 0.42, 3.55), new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.85 }));
+    mattress.position.set(bedX, cy + 0.82, bedZ);
+    const blanketCol = style === 'villa' ? 0x0ea5e9 : style === 'rustic' ? 0xb45309 : 0x2563eb;
+    const blanket = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.22, 2.2), new THREE.MeshStandardMaterial({ color: blanketCol, roughness: 0.8 }));
+    blanket.position.set(bedX, cy + 1.02, bedZ + 0.6);
+    this.interiorGroup.add(bedBase, mattress, blanket);
+    this._addSolidBox(bedX, bedZ, 3.1, 3.9);
+
+    this._addInteractMarker(bedX - 2.3, cy, bedZ + 0.4, 0xf59e0b);
+    this.interactables.push({
+      x: bedX - 2.3, y: cy, z: bedZ + 0.4, radius: 2.4,
+      label: 'Dormi nel Letto (+8 ore, Salute & Energia 100%)',
+      action: { type: 'sleep' }
+    });
+
+    // --- 3. ENCLOSED FUNCTIONAL BATHROOM (West-North: Sink+Mirror, Shower with spray, Flushing WC) ---
+    const bathX = cx - 7.4;
+    const bathZ = cz - 5.6;
+    const porcelainMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3, metalness: 0.1 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.2, metalness: 0.85 });
+
+    // Sink & Mirror
+    const sink = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.88, 0.75), porcelainMat);
+    sink.position.set(bathX - 1.2, cy + 0.44, bathZ + 2.4);
+    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.05, 0.9), new THREE.MeshStandardMaterial({ color: 0xbae6fd, metalness: 0.9, roughness: 0.1 }));
+    mirror.position.set(bathX - 1.85, cy + 1.58, bathZ + 2.4);
+    this.interiorGroup.add(sink, mirror);
+    this._addSolidBox(bathX - 1.2, bathZ + 2.4, 1.15, 0.8);
+    this._addInteractMarker(bathX + 0.1, cy, bathZ + 2.4, 0x38bdf8);
+    this.interactables.push({
+      x: bathX + 0.1, y: cy, z: bathZ + 2.4, radius: 1.9,
+      label: 'Lavandino Bagno (+10 Energia)',
+      action: { type: 'bath_sink' }
+    });
+
+    // Shower Cabin + Water Spray Particle Group
+    const showerBase = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.16, 1.9), porcelainMat);
+    showerBase.position.set(bathX - 0.8, cy + 0.08, bathZ - 1.8);
+    const showerGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 2.3, 1.9),
+      new THREE.MeshPhysicalMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.35, roughness: 0.1, side: THREE.DoubleSide })
+    );
+    showerGlass.position.set(bathX + 0.15, cy + 1.2, bathZ - 1.8);
+    const showerHead = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 0.08, 10), chromeMat);
+    showerHead.position.set(bathX - 0.8, cy + 2.25, bathZ - 1.8);
+    this.interiorGroup.add(showerBase, showerGlass, showerHead);
+
+    // Spray particles inside shower stall
+    const sprayGroup = new THREE.Group();
+    const dropMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.72 });
+    const dropGeo = new THREE.BoxGeometry(0.03, 0.24, 0.03);
+    for (let i = 0; i < 16; i++) {
+      const drop = new THREE.Mesh(dropGeo, dropMat);
+      drop.position.set(
+        bathX - 0.8 + ((i % 4) - 1.5) * 0.22,
+        cy + 0.4 + Math.random() * 1.7,
+        bathZ - 1.8 + (Math.floor(i / 4) - 1.5) * 0.22
+      );
+      sprayGroup.add(drop);
+    }
+    sprayGroup.visible = false;
+    this.interiorGroup.add(sprayGroup);
+    this.showerSpray = sprayGroup;
+
+    this._addInteractMarker(bathX + 0.8, cy, bathZ - 1.6, 0x06b6d4);
+    this.interactables.push({
+      x: bathX + 0.8, y: cy, z: bathZ - 1.6, radius: 2.1,
+      label: 'Doccia Calda (+20 Salute, +20 Energia)',
+      action: { type: 'bath_shower' }
+    });
+
+    // Flushing WC
+    const wcBase = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.28, 0.52, 12), porcelainMat);
+    wcBase.position.set(bathX + 1.5, cy + 0.26, bathZ - 2.2);
+    const wcTank = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.65, 0.26), porcelainMat);
+    wcTank.position.set(bathX + 1.5, cy + 0.72, bathZ - 2.55);
+    this.interiorGroup.add(wcBase, wcTank);
+    this._addSolidBox(bathX + 1.5, bathZ - 2.3, 0.75, 0.85);
+    this._addInteractMarker(bathX + 1.5, cy, bathZ - 1.1, 0x94a3b8);
+    this.interactables.push({
+      x: bathX + 1.5, y: cy, z: bathZ - 1.1, radius: 1.8,
+      label: 'WC Bagno (Usa e Sciacqua)',
+      action: { type: 'bath_wc' }
+    });
+
+    this._addPottedPlant(cx + 8.8, cy, cz + 7.6);
+    this._addPottedPlant(cx - 8.8, cy, cz + 7.6);
+  }
+
+  _drawTvScreen(liveInfo) {
+    const ctx = this.tvCtx;
+    if (!ctx) return;
+    if (!this.tvOn) {
+      ctx.fillStyle = '#070b14';
+      ctx.fillRect(0, 0, 256, 144);
+      ctx.fillStyle = '#334155';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('TV SPENTA — PREMI INTERAGISCI', 128, 76);
+      this.tvTex.needsUpdate = true;
+      return;
+    }
+
+    const t = this._tvAnimT;
+    if (this.tvChannel === 1) {
+      // Channel 1: Metropoli 24 Live News Ticker
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, 256, 144);
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillRect(0, 0, 256, 26);
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(6, 5, 42, 16);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('LIVE', 14, 16);
+      ctx.fillText('CH 1 • METROPOLI NEWS 24', 56, 16);
+
+      // Anchor silhouette
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(16, 36, 94, 72);
+      ctx.fillStyle = '#e2b89b';
+      ctx.beginPath(); ctx.arc(63, 58, 13, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#1e3a8a';
+      ctx.fillRect(42, 72, 42, 36);
+
+      // Live info panel
+      const wName = liveInfo?.weatherLabel || 'Sereno';
+      const wanted = liveInfo?.wantedLevel || 0;
+      const timeStr = liveInfo?.timeStr || '14:00';
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.fillText(`METEO: ${wName}`, 120, 52);
+      ctx.fillText(`ORA: ${timeStr}`, 120, 70);
+      ctx.fillStyle = wanted > 0 ? '#f87171' : '#4ade80';
+      ctx.fillText(wanted > 0 ? `ALLERTA POLIZIA: ${wanted}★` : 'VIADOTTO A4: SCORREVOLE', 120, 88);
+
+      // Scrolling news ticker
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(0, 118, 256, 26);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 11px sans-serif';
+      const ticker = '  VOLO TOUR PANORAMICO APERTO IN AEROPORTO  •  LIDO VALVERDE AFFOLLATO  •  CONCESSIONARIA AUTO APERTA  ';
+      const off = -((t * 48) % 420);
+      ctx.fillText(ticker + ticker, off, 135);
+    } else if (this.tvChannel === 2) {
+      // Channel 2: 2D Animated Cartoon (bouncing sun, car & hill)
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(0, 0, 256, 98);
+      ctx.fillStyle = '#22c55e';
+      ctx.fillRect(0, 98, 256, 46);
+      // Sun
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath(); ctx.arc(210, 34 + Math.sin(t * 2) * 5, 16, 0, Math.PI * 2); ctx.fill();
+      // Cartoon bouncing character & car
+      const cx = (t * 52) % 280 - 20;
+      const jump = Math.abs(Math.sin(t * 4.2)) * 22;
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(cx, 82 - jump, 36, 18);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(cx + 8, 72 - jump, 18, 12);
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath(); ctx.arc(cx + 8, 100 - jump, 6, 0, Math.PI * 2); ctx.arc(cx + 28, 100 - jump, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('CH 2 • ISOLA TOONS', 8, 16);
+    } else {
+      // Channel 3: 21:9 Cinema Film with alternating shots & Italian subtitles
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, 256, 144);
+      const shot = Math.floor(t / 3.5) % 3;
+      const grad = ctx.createLinearGradient(0, 22, 0, 118);
+      if (shot === 0) { grad.addColorStop(0, '#1e1b4b'); grad.addColorStop(1, '#9d174d'); }
+      else if (shot === 1) { grad.addColorStop(0, '#083344'); grad.addColorStop(1, '#0284c7'); }
+      else { grad.addColorStop(0, '#451a03'); grad.addColorStop(1, '#d97706'); }
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 22, 256, 98);
+      // City skyline silhouette in film frame
+      ctx.fillStyle = '#090d16';
+      for (let i = 0; i < 8; i++) {
+        const bh = 24 + ((i * 19 + shot * 11) % 44);
+        ctx.fillRect(i * 34 + 4, 120 - bh, 26, bh);
+      }
+      ctx.fillStyle = '#fde047';
+      ctx.font = 'italic 10px sans-serif';
+      ctx.textAlign = 'center';
+      const subs = [
+        '"Ci vediamo al Faro di Valverde prima dell\'alba."',
+        '"L\'aereo privato decolla dalla pista tra due minuti!"',
+        '"Questa isola non dorme mai... CH 3 CINEMA"'
+      ];
+      ctx.fillText(subs[shot], 128, 134);
+    }
+    this.tvTex.needsUpdate = true;
+  }
+
   _buildRoomForType(b, cx, cy, cz, floor) {
     const type = b.type;
 
@@ -362,9 +705,9 @@ export class InteriorSystem {
       const isSuite = floor === 10;
       this._buildShell(
         cx, cy, cz,
-        22, isRoof ? 2 : 5.5, 22,
+        22, isRoof ? 2 : 5.4, 22,
         isPenthouse ? 0x1e293b : 0x263247,
-        isSuite ? this._woodFloorTex : this._tileFloorTex,
+        (isSuite || isPenthouse) ? this._woodFloorTex : this._tileFloorTex,
         0x38bdf8,
         isPenthouse || isSuite,
         isRoof
@@ -374,7 +717,7 @@ export class InteriorSystem {
       this._addInteractMarker(cx, cy, cz - 6.0, 0x38bdf8);
       this.interactables.push({
         x: cx, y: cy, z: cz - 6.0, radius: 2.8,
-        label: `Pulsantiera Ascensore (Piano attuale: ${floor === 30 ? 'T' : 'P' + floor})`,
+        label: `Pulsantiera Ascensore (Piano attuale: ${floor === 30 ? 'Tetto' : 'P' + floor})`,
         action: { type: 'elevator', building: b }
       });
 
@@ -390,30 +733,10 @@ export class InteriorSystem {
           label: `Esci su strada da ${b.name}`,
           action: { type: 'exit' }
         });
-      } else if (isSuite) {
-        const bedBase = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.7, 4.2), new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.7 }));
-        bedBase.position.set(cx + 5.5, cy + 0.35, cz - 2);
-        const mattress = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.45, 3.9), new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.85 }));
-        mattress.position.set(cx + 5.5, cy + 0.85, cz - 2);
-        const blanket = new THREE.Mesh(new THREE.BoxGeometry(2.95, 0.25, 2.4), new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.8 }));
-        blanket.position.set(cx + 5.5, cy + 1.05, cz - 1.2);
-        this.interiorGroup.add(bedBase, mattress, blanket);
-        this._addSolidBox(cx + 5.5, cz - 2, 3.3, 4.3);
-        this._addPottedPlant(cx - 7.5, cy, cz - 6.5);
-        this._addInteractMarker(cx + 2.8, cy, cz - 2, 0xf59e0b);
-        this.interactables.push({
-          x: cx + 2.8, y: cy, z: cz - 2, radius: 2.8,
-          label: 'Dormi nella Suite (+8 ore, cura 100%)',
-          action: { type: 'sleep' }
-        });
-      } else if (isPenthouse) {
-        this._addDesk(cx, cy, cz + 2, 4.5, 1.8, 0x0f172a, false);
-        const sofa = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.9, 1.6), new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.7 }));
-        sofa.position.set(cx - 5.5, cy + 0.45, cz + 2);
-        this.interiorGroup.add(sofa);
-        this._addSolidBox(cx - 5.5, cz + 2, 5.3, 1.7);
-        this._addPottedPlant(cx + 7.8, cy, cz + 7.5);
+      } else if (isSuite || isPenthouse) {
+        this._buildMultiRoomHome(cx, cy, cz, 22, 5.4, 22, isPenthouse ? 'villa' : 'studio', true);
       } else if (isRoof) {
+        // Rooftop Helipad 'H' & Panoramic Binoculars (#147)
         const pad = new THREE.Mesh(
           new THREE.RingGeometry(4.2, 4.9, 32),
           new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
@@ -421,7 +744,130 @@ export class InteriorSystem {
         pad.rotation.x = -Math.PI / 2;
         pad.position.set(cx, cy + 0.08, cz + 2);
         this.interiorGroup.add(pad);
+
+        // Panoramic Binoculars pedestal on South parapet
+        const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.18, 1.35, 10), new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.7 }));
+        stand.position.set(cx, cy + 0.68, cz + 9.4);
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.22, 0.38), new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.6 }));
+        head.position.set(cx, cy + 1.4, cz + 9.4);
+        this.interiorGroup.add(stand, head);
+        this._addSolidBox(cx, cz + 9.4, 0.6, 0.6);
+        this._addInteractMarker(cx, cy, cz + 8.2, 0xf59e0b);
+        this.interactables.push({
+          x: cx, y: cy, z: cz + 8.2, radius: 2.4,
+          label: 'Binocolo Panoramico 360° sul Tetto',
+          action: { type: 'roof_binoculars' }
+        });
       }
+      return;
+    }
+
+    // Dedicated Airport Terminal Room (Departures Gate -> Guided Tour Flight #215)
+    if (b.id === 'coast_airport_terminal') {
+      this._buildShell(cx, cy, cz, 24, 5.6, 22, 0xdce6f2, this._tileFloorTex, 0x0ea5e9, false, false);
+      this._addExitDoorFrame(cx, cy, cz, 22);
+      this._addInteractMarker(cx, cy, cz + 9.1, 0x22c55e);
+      this.interactables.push({ x: cx, y: cy, z: cz + 9.1, radius: 2.6, label: `Esci su pista da ${b.name}`, action: { type: 'exit' } });
+
+      // Check-in Counter & Departures Board
+      this._addDesk(cx - 5.5, cy, cz - 3.5, 5.2, 1.2, 0x0f172a, true);
+      this._addNpc(cx - 5.5, cy, cz - 5.0, 0, { shirtColor: 0x0284c7, role: 'clerk' });
+      const depBoard = new THREE.Mesh(
+        new THREE.BoxGeometry(6.8, 1.8, 0.2),
+        new THREE.MeshStandardMaterial({ color: 0x0f172a, emissive: 0x0ea5e9, emissiveIntensity: 0.65 })
+      );
+      depBoard.position.set(cx, cy + 3.4, cz - 10.6);
+      this.interiorGroup.add(depBoard);
+
+      // Gate 1 Boarding Jetway
+      const gateArch = new THREE.Mesh(new THREE.BoxGeometry(4.4, 3.6, 0.45), new THREE.MeshStandardMaterial({ color: 0x1e3a8a, metalness: 0.4, side: THREE.DoubleSide }));
+      gateArch.position.set(cx + 5.5, cy + 1.8, cz - 9.8);
+      this.interiorGroup.add(gateArch);
+      this._addNpc(cx + 3.0, cy, cz - 8.2, 0.4, { shirtColor: 0x1e40af, role: 'attendant' });
+      this._addPottedPlant(cx - 9.5, cy, cz + 7.8);
+      this._addPottedPlant(cx + 9.5, cy, cz + 7.8);
+
+      this._addInteractMarker(cx + 5.5, cy, cz - 7.4, 0xf59e0b);
+      this.interactables.push({
+        x: cx + 5.5, y: cy, z: cz - 7.4, radius: 3.4,
+        label: 'Gate 1 — Imbarco Volo Tour Panoramico Isola (€50)',
+        action: { type: 'start_tour_flight' }
+      });
+      this._addInteractMarker(cx - 5.5, cy, cz - 1.3, 0x38bdf8);
+      this.interactables.push({
+        x: cx - 5.5, y: cy, z: cz - 1.3, radius: 3.0,
+        label: 'Biglietteria Volo Tour Isola (€50)',
+        action: { type: 'start_tour_flight' }
+      });
+      return;
+    }
+
+    // Multi-Room Residential Homes (Starter Studio, Valverde Villa, Pietralta Rustic House #185, #200)
+    if (type === 'home_studio' || type === 'home_villa' || type === 'home_rustic') {
+      const style = type === 'home_villa' ? 'villa' : type === 'home_rustic' ? 'rustic' : 'studio';
+      const wallCol = style === 'villa' ? 0xf5efe6 : style === 'rustic' ? 0xecdcc7 : 0xdbe4ef;
+      const fTex = style === 'villa' ? this._villaFloorTex : this._woodFloorTex;
+      const accent = style === 'villa' ? 0x0ea5e9 : style === 'rustic' ? 0xd97706 : 0x38bdf8;
+      this._buildShell(cx, cy, cz, 24, 5.2, 22, wallCol, fTex, accent, false, false);
+      this._addExitDoorFrame(cx, cy, cz, 22);
+      this._addInteractMarker(cx, cy, cz + 9.1, 0x22c55e);
+      this.interactables.push({ x: cx, y: cy, z: cz + 9.1, radius: 2.6, label: `Esci da ${b.name}`, action: { type: 'exit' } });
+      this._buildMultiRoomHome(cx, cy, cz, 24, 5.2, 22, style, false);
+      return;
+    }
+
+    // Dealership Showroom (#186)
+    if (type === 'dealership') {
+      this._buildShell(cx, cy, cz, 24, 5.4, 22, 0x1e293b, this._tileFloorTex, 0x0ea5e9, false, false);
+      this._addExitDoorFrame(cx, cy, cz, 22);
+      this._addInteractMarker(cx, cy, cz + 9.1, 0x22c55e);
+      this.interactables.push({ x: cx, y: cy, z: cz + 9.1, radius: 2.6, label: `Esci da ${b.name}`, action: { type: 'exit' } });
+
+      // 2 Showcase Podiums with display cars
+      for (const [px, col] of [[-5.8, 0xef4444], [5.8, 0x38bdf8]]) {
+        const pod = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.4, 0.25, 24), new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.3, metalness: 0.5 }));
+        pod.position.set(cx + px, cy + 0.12, cz - 3.5);
+        const body = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.72, 4.3), new THREE.MeshStandardMaterial({ color: col, roughness: 0.22, metalness: 0.75 }));
+        body.position.set(cx + px, cy + 0.75, cz - 3.5);
+        const cab = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.55, 2.0), new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.15, metalness: 0.8 }));
+        cab.position.set(cx + px, cy + 1.32, cz - 3.6);
+        this.interiorGroup.add(pod, body, cab);
+        this._addSolidBox(cx + px, cz - 3.5, 3.2, 4.6);
+      }
+      this._addDesk(cx, cy, cz - 7.6, 4.2, 1.1, 0x0f172a, true);
+      this._addNpc(cx, cy, cz - 9.0, 0, { shirtColor: 0x0ea5e9, role: 'clerk' });
+      this._addInteractMarker(cx, cy, cz - 5.4, 0xf59e0b);
+      this.interactables.push({
+        x: cx, y: cy, z: cz - 5.4, radius: 3.4,
+        label: 'Concessionaria Auto & Moto — Acquista & Vernicia Veicoli',
+        action: { type: 'dealership' }
+      });
+      return;
+    }
+
+    // Nautical Shop Showroom (#186)
+    if (type === 'nautical') {
+      this._buildShell(cx, cy, cz, 24, 5.4, 22, 0xe0f2fe, this._villaFloorTex, 0x0284c7, false, false);
+      this._addExitDoorFrame(cx, cy, cz, 22);
+      this._addInteractMarker(cx, cy, cz + 9.1, 0x22c55e);
+      this.interactables.push({ x: cx, y: cy, z: cz + 9.1, radius: 2.6, label: `Esci da ${b.name}`, action: { type: 'exit' } });
+
+      // Showcase Speedboat hull
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.85, 5.8), new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25 }));
+      hull.position.set(cx + 5.5, cy + 0.6, cz - 3.0);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.56, 0.22, 5.5), new THREE.MeshStandardMaterial({ color: 0x0284c7 }));
+      stripe.position.set(cx + 5.5, cy + 0.72, cz - 3.0);
+      this.interiorGroup.add(hull, stripe);
+      this._addSolidBox(cx + 5.5, cz - 3.0, 2.8, 6.0);
+
+      this._addDesk(cx - 4.8, cy, cz - 4.0, 4.4, 1.1, 0x0c4a6e, true);
+      this._addNpc(cx - 4.8, cy, cz - 5.5, 0, { shirtColor: 0x0ea5e9, role: 'clerk' });
+      this._addInteractMarker(cx - 4.8, cy, cz - 1.8, 0x0ea5e9);
+      this.interactables.push({
+        x: cx - 4.8, y: cy, z: cz - 1.8, radius: 3.4,
+        label: 'Nautica Valverde — Acquista Motoscafo & Idrovolante',
+        action: { type: 'nautical_shop' }
+      });
       return;
     }
 
@@ -434,7 +880,6 @@ export class InteriorSystem {
     this._buildShell(cx, cy, cz, 24, 5.4, 22, wallCol, floorTex, accent, false, false);
     this._addExitDoorFrame(cx, cy, cz, 22);
 
-    // Exit door interactable
     this._addInteractMarker(cx, cy, cz + 9.1, 0x22c55e);
     this.interactables.push({
       x: cx, y: cy, z: cz + 9.1, radius: 2.6,
@@ -542,7 +987,7 @@ export class InteriorSystem {
       this._addInteractMarker(cx, cy, cz - 4.7, 0xfbbf24);
       this.interactables.push({
         x: cx, y: cy, z: cz - 4.7, radius: 3.4,
-        label: 'Scuola & Università — Lezioni Studente / Esame Insegnante',
+        label: 'Scuola & Università — Lezioni, Esame Medicina & Insegnante',
         action: { type: 'school' }
       });
     } else if (type === 'jobs') {
@@ -585,7 +1030,6 @@ export class InteriorSystem {
         action: { type: 'bank_robbery', building: b }
       });
     } else if (type === 'market') {
-      // Multi-tier stocked supermarket aisles with solid colliders
       const shelfFrameMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.2 });
       const prodColors = [0xef4444, 0xf59e0b, 0x22c55e, 0x38bdf8, 0xe879f9];
       for (const sx of [-6.8, 0, 6.8]) {
@@ -594,7 +1038,6 @@ export class InteriorSystem {
         this.interiorGroup.add(shelf);
         this._addSolidBox(cx + sx, cz - 4.4, 1.55, 6.75);
 
-        // Colorful stocked product rows on both sides of each aisle
         for (let tier = 0; tier < 3; tier++) {
           const pMat = new THREE.MeshStandardMaterial({ color: prodColors[(Math.abs(Math.round(sx)) + tier) % prodColors.length], roughness: 0.65 });
           for (const side of [-0.74, 0.74]) {
@@ -631,13 +1074,13 @@ export class InteriorSystem {
       this._addInteractMarker(cx, cy, cz - 1.6, 0x84cc16);
       this.interactables.push({
         x: cx, y: cy, z: cz - 1.6, radius: 3.4,
-        label: 'Deposito Logistica — Turno Raccolta Rifiuti / Pulizie / Corriere',
+        label: 'Deposito Logistica — Turni sul Campo (Rifiuti/Corriere/Taxi/Polizia/Ambulanza)',
         action: { type: 'field_work' }
       });
     }
   }
 
-  update(dt) {
+  update(dt, liveInfo = null) {
     if (this.elevatorDoors && this.doorAnimating) {
       this.doorOpen = Math.min(1, this.doorOpen + dt * 1.4);
       this.elevatorDoors.doorL.position.x = -0.68 - this.doorOpen * 1.05;
@@ -646,6 +1089,25 @@ export class InteriorSystem {
     }
     for (const npc of this.npcs) {
       npc.animate(dt, 0, false, false);
+    }
+    // 10 Hz Living Room TV CanvasTexture update ONLY when ON & indoors (#201)
+    if (this.tvMesh && this.tvOn && this.isIndoors()) {
+      this._tvAnimT += dt;
+      this._tvTimer += dt;
+      if (this._tvTimer >= 0.1) {
+        this._tvTimer = 0;
+        this._drawTvScreen(liveInfo);
+      }
+    }
+    // Animate shower spray droplets
+    if (this.showerSpray && this.showerTimer > 0) {
+      this.showerTimer = Math.max(0, this.showerTimer - dt);
+      const baseY = this.bounds ? this.bounds.floorY : 180;
+      for (const drop of this.showerSpray.children) {
+        drop.position.y -= dt * 3.2;
+        if (drop.position.y < baseY + 0.25) drop.position.y = baseY + 2.15;
+      }
+      if (this.showerTimer <= 0) this.showerSpray.visible = false;
     }
   }
 

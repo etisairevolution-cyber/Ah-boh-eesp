@@ -1,30 +1,40 @@
 package com.example.data
 
 import android.content.Context
-import androidx.room.Dao
-import androidx.room.Database
-import androidx.room.Entity
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
-import androidx.room.PrimaryKey
-import androidx.room.Query
-import androidx.room.Room
-import androidx.room.RoomDatabase
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
-@Entity(tableName = "game_saves")
 data class GameSaveEntity(
-    @PrimaryKey val slotId: String = "primary",
+    val slotId: String = "primary",
     val stateJson: String = defaultStateJson(),
     val cashEur: Double = 850.0,
     val bankBalanceEur: Double = 2500.0,
     val jobSpecialty: String = "",
-    val zoneName: String = "Metropoli Centro",
+    val zoneName: String = "Metropoli",
     val reputation: Int = 10,
     val updatedAtMillis: Long = System.currentTimeMillis()
 ) {
+    fun toStorageJson(): String {
+        return JSONObject().apply {
+            put("slotId", slotId)
+            put("stateJson", stateJson)
+            put("cashEur", cashEur)
+            put("bankBalanceEur", bankBalanceEur)
+            put("jobSpecialty", jobSpecialty)
+            put("zoneName", zoneName)
+            put("reputation", reputation)
+            put("updatedAtMillis", updatedAtMillis)
+        }.toString()
+    }
+
     companion object {
         fun defaultStateJson(): String {
             return JSONObject().apply {
@@ -34,9 +44,11 @@ data class GameSaveEntity(
                 put("reputation", 10)
                 put("health", 100)
                 put("armor", 50)
+                put("energy", 100)
                 put("wantedLevel", 0)
                 put("weatherState", "SERENO")
-                put("zoneName", "Metropoli Centro")
+                put("weatherLock", false)
+                put("zoneName", "Metropoli")
                 put("posX", 0.0)
                 put("posY", 0.0)
                 put("posZ", 14.0)
@@ -59,6 +71,10 @@ data class GameSaveEntity(
                     put("shotgun", 0)
                     put("smg", 0)
                 })
+                put("ownedHomes", JSONArray(listOf("starter_studio_periferia")))
+                put("ownedVehicles", JSONArray())
+                put("collectedIds", JSONArray())
+                put("raceBestTimes", JSONObject())
                 put("transactions", JSONArray(listOf("+€2.500 Deposito Iniziale")))
                 put("outfitColor", "#1E293B")
             }.toString()
@@ -72,73 +88,84 @@ data class GameSaveEntity(
                 cashEur = obj.optDouble("cashEur", 850.0),
                 bankBalanceEur = obj.optDouble("bankBalanceEur", 2500.0),
                 jobSpecialty = obj.optString("jobSpecialty", ""),
-                zoneName = obj.optString("zoneName", "Metropoli Centro"),
+                zoneName = obj.optString("zoneName", "Metropoli"),
                 reputation = obj.optInt("reputation", 10),
                 updatedAtMillis = System.currentTimeMillis()
+            )
+        }
+
+        fun fromStorageJson(raw: String): GameSaveEntity {
+            val obj = JSONObject(raw)
+            val stateJson = obj.optString("stateJson", "").ifBlank { defaultStateJson() }
+            return GameSaveEntity(
+                slotId = obj.optString("slotId", "primary"),
+                stateJson = stateJson,
+                cashEur = obj.optDouble("cashEur", 850.0),
+                bankBalanceEur = obj.optDouble("bankBalanceEur", 2500.0),
+                jobSpecialty = obj.optString("jobSpecialty", ""),
+                zoneName = obj.optString("zoneName", "Metropoli"),
+                reputation = obj.optInt("reputation", 10),
+                updatedAtMillis = obj.optLong("updatedAtMillis", System.currentTimeMillis())
             )
         }
     }
 }
 
-@Dao
-interface GameSaveDao {
-    @Query("SELECT * FROM game_saves WHERE slotId = :slotId LIMIT 1")
-    fun observeSave(slotId: String = "primary"): Flow<GameSaveEntity?>
+class LocalSaveRepository(context: Context) {
+    private val appContext = context.applicationContext
+    private val saveFile = File(appContext.filesDir, "nuova_vita_save.json")
+    private val tmpFile = File(appContext.filesDir, "nuova_vita_save.json.tmp")
+    private val ioMutex = Mutex()
+    private val stateFlow = MutableStateFlow<GameSaveEntity?>(null)
 
-    @Query("SELECT * FROM game_saves WHERE slotId = :slotId LIMIT 1")
-    suspend fun getSaveOnce(slotId: String = "primary"): GameSaveEntity?
+    fun observePrimarySave(): Flow<GameSaveEntity?> = stateFlow.asStateFlow()
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertSave(save: GameSaveEntity)
-
-    @Query("DELETE FROM game_saves WHERE slotId = :slotId")
-    suspend fun deleteSave(slotId: String = "primary")
-}
-
-@Database(entities = [GameSaveEntity::class], version = 1, exportSchema = false)
-abstract class MetropoliDatabase : RoomDatabase() {
-    abstract fun gameSaveDao(): GameSaveDao
-
-    companion object {
-        @Volatile
-        private var instance: MetropoliDatabase? = null
-
-        fun getInstance(context: Context): MetropoliDatabase {
-            return instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    MetropoliDatabase::class.java,
-                    "nuova_vita_metropoli.db"
-                ).build().also { instance = it }
-            }
+    suspend fun loadOrCreatePrimarySave(): GameSaveEntity = ioMutex.withLock {
+        val loaded = withContext(Dispatchers.IO) {
+            readFileSafely() ?: GameSaveEntity().also { writeFileAtomically(it) }
         }
-    }
-}
-
-class LocalSaveRepository(private val dao: GameSaveDao) {
-    fun observePrimarySave(): Flow<GameSaveEntity?> = dao.observeSave("primary")
-
-    suspend fun loadOrCreatePrimarySave(): GameSaveEntity {
-        val existing = dao.getSaveOnce("primary")
-        if (existing != null) return existing
-        val fresh = GameSaveEntity()
-        dao.upsertSave(fresh)
-        return fresh
+        stateFlow.value = loaded
+        loaded
     }
 
-    suspend fun saveFromJson(jsonString: String): Result<GameSaveEntity> {
-        return try {
+    suspend fun saveFromJson(jsonString: String): Result<GameSaveEntity> = ioMutex.withLock {
+        try {
             val entity = GameSaveEntity.fromBridgeJson(jsonString)
-            dao.upsertSave(entity)
+            withContext(Dispatchers.IO) {
+                writeFileAtomically(entity)
+            }
+            stateFlow.value = entity
             Result.success(entity)
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
-    suspend fun resetPrimarySave(): GameSaveEntity {
+    suspend fun resetPrimarySave(): GameSaveEntity = ioMutex.withLock {
         val fresh = GameSaveEntity()
-        dao.upsertSave(fresh)
-        return fresh
+        withContext(Dispatchers.IO) {
+            writeFileAtomically(fresh)
+        }
+        stateFlow.value = fresh
+        fresh
+    }
+
+    private fun readFileSafely(): GameSaveEntity? {
+        if (!saveFile.exists() || saveFile.length() == 0L) return null
+        return try {
+            val raw = saveFile.readText(Charsets.UTF_8)
+            GameSaveEntity.fromStorageJson(raw)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun writeFileAtomically(entity: GameSaveEntity) {
+        val serialized = entity.toStorageJson()
+        tmpFile.writeText(serialized, Charsets.UTF_8)
+        if (!tmpFile.renameTo(saveFile)) {
+            saveFile.writeText(serialized, Charsets.UTF_8)
+            tmpFile.delete()
+        }
     }
 }

@@ -1,17 +1,39 @@
 import { WEATHER_META, getWeatherDisplayIcon } from './weather.js';
 import { sampleIslandCoastPolygon } from './world_flora.js';
 
+// Throttled 10Hz HUD + 15Hz Rounded-Clip Minimap (#206, #213),
+// FIFO 2-item Toast Stack (#160, #205), Directional Damage Vignette (#161),
+// Haptics (#158), Sensitivity & 1.6s Camera Recenter (#162, #163),
+// Clean Italian Weapons + Ammo (#166, #202), Colored REP (#203), Radio buttons (#195).
+
+const WEAPON_META = {
+  pistol: { name: 'Pistola', mag: 12 },
+  shotgun: { name: 'Fucile a Pompa', mag: 6 },
+  smg: { name: 'Mitragliatrice SMG', mag: 30 }
+};
+
 export class UiController {
   constructor(game) {
     this.game = game;
     this.isModalOpen = false;
     this.onModalCloseCb = null;
-    this.toastTimer = null;
     this.policeRadioTimer = null;
     this.cashDeltaTimer = null;
     this._islandPoly = sampleIslandCoastPolygon(96);
 
-    // Detect touch devices so desktop keyboard badges ([E], [R], [TAB]) stay hidden on Android touchscreens
+    // 10 Hz HUD & 15 Hz Minimap throttlers (#213)
+    this._hudAcc = 1;
+    this._mapAcc = 1;
+    this._hudCache = {};
+
+    // Camera recenter timestamp (#162) & anti-double-tap timestamp (#151)
+    this.lastLookEndTime = 0;
+    this._lastBuyTs = 0;
+
+    // FIFO Toast queue (max 2 visible, 2.4s each #160, #205)
+    this._toastQueue = [];
+    this._activeToasts = 0;
+
     const isTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
     if (isTouch) document.body.classList.add('is-touch');
 
@@ -24,10 +46,12 @@ export class UiController {
       jump: false,
       climb: false,
       descend: false,
-      fire: false
+      fire: false,
+      invertPitch: false
     };
     this.sprintToggle = false;
     this.cameraDragDelta = { x: 0, y: 0 };
+    this._activeCleanups = [];
 
     // DOM refs
     this.clockEl = document.getElementById('clock-text');
@@ -35,6 +59,9 @@ export class UiController {
     this.zoneEl = document.getElementById('zone-badge');
     this.hpFill = document.getElementById('hp-fill');
     this.armorFill = document.getElementById('armor-fill');
+    this.energyFill = document.getElementById('energy-fill');
+    this.oxygenBox = document.getElementById('oxygen-box');
+    this.oxygenFill = document.getElementById('oxygen-fill');
     this.cashEl = document.getElementById('cash-text');
     this.cashDeltaEl = document.getElementById('cash-delta');
     this.bankEl = document.getElementById('bank-text');
@@ -48,13 +75,13 @@ export class UiController {
     this.policeRadioBar = document.getElementById('police-radio-bar');
     this.arrestBarWrap = document.getElementById('arrest-bar-wrap');
     this.arrestBarFill = document.getElementById('arrest-bar-fill');
-    this.toastBox = document.getElementById('toast-box');
+    this.toastStack = document.getElementById('toast-stack');
+    this.damageVignette = document.getElementById('damage-vignette');
     this.crashFadeEl = document.getElementById('crash-fade-overlay');
     this.crashFadeText = document.getElementById('crash-fade-text');
     this.npcDialogBox = document.getElementById('npc-dialogue-box');
     this.npcSpeakerEl = document.getElementById('npc-speaker');
     this.npcLineEl = document.getElementById('npc-line');
-    this.npcDialogTimer = null;
     this.promptBtn = document.getElementById('interact-prompt');
     this.promptLabel = document.getElementById('interact-label');
 
@@ -79,10 +106,28 @@ export class UiController {
     this._bindModalAndPrompt();
   }
 
+  vibrate(ms = 20) {
+    if (this.game.graphics && !this.game.graphics.hapticsEnabled) return;
+    try { navigator.vibrate?.(ms); } catch (_) {}
+  }
+
+  flashDamageVignette() {
+    if (!this.damageVignette) return;
+    this.damageVignette.classList.add('flash');
+    clearTimeout(this._vigTimer);
+    this._vigTimer = setTimeout(() => this.damageVignette?.classList.remove('flash'), 340);
+  }
+
+  releaseAllTouchInputs() {
+    for (const fn of this._activeCleanups) fn();
+    this.input.fire = false;
+  }
+
   _bindModalAndPrompt() {
     document.getElementById('btn-close-modal').addEventListener('click', () => this.closeModal());
     this.promptBtn.addEventListener('click', () => {
       this.game.sound.unlock();
+      this.vibrate(14);
       this.game.handleInteract();
     });
   }
@@ -119,6 +164,7 @@ export class UiController {
       mapKey(e.code, true);
       if (e.code === 'KeyE') this.game.handleInteract();
       if (e.code === 'KeyR') this.game.reloadWeapon();
+      if (e.code === 'KeyN') this._cycleRadio();
       if (e.code === 'Digit1') this.game.selectWeaponIndex(0);
       if (e.code === 'Digit2') this.game.selectWeaponIndex(1);
       if (e.code === 'Digit3') this.game.selectWeaponIndex(2);
@@ -126,7 +172,6 @@ export class UiController {
 
     window.addEventListener('keyup', (e) => mapKey(e.code, false));
 
-    // Pointer Lock API on canvas click (desktop/tablet mouse support)
     const canvas = document.getElementById('game-canvas');
     canvas.addEventListener('mousedown', (e) => {
       this.game.sound.unlock();
@@ -141,15 +186,19 @@ export class UiController {
     });
     window.addEventListener('mousemove', (e) => {
       if (document.pointerLockElement === canvas && !this.isModalOpen && !this.game.phone.isOpen) {
-        this.cameraDragDelta.x += e.movementX * 0.0028;
-        this.cameraDragDelta.y += e.movementY * 0.0022;
+        const sens = this.game.graphics?.camSensitivity ?? 1.0;
+        this.cameraDragDelta.x += e.movementX * 0.0028 * sens;
+        this.cameraDragDelta.y += e.movementY * 0.0022 * sens;
       }
     });
   }
 
+  _cycleRadio() {
+    const st = this.game.sound.cycleRadioStation();
+    this.showToast(`📻 ${st.name}`);
+  }
+
   _bindNonJoystickTouchControls() {
-    // Bind discrete D-pad / Steering Arrows / Pedals with per-pointerId tracking (reliable multi-touch!)
-    const activeCleanups = [];
     const bindHoldKey = (el, keyCode) => {
       const activeIds = new Set();
       const applyKey = (down) => {
@@ -178,18 +227,12 @@ export class UiController {
       el.addEventListener('pointerup', releasePtr);
       el.addEventListener('pointercancel', releasePtr);
       el.addEventListener('lostpointercapture', releasePtr);
-      activeCleanups.push(() => { activeIds.clear(); applyKey(false); });
+      this._activeCleanups.push(() => { activeIds.clear(); applyKey(false); });
     };
 
-    window.addEventListener('blur', () => {
-      for (const fn of activeCleanups) fn();
-    });
+    window.addEventListener('blur', () => this.releaseAllTouchInputs());
+    document.querySelectorAll('[data-key]').forEach(el => bindHoldKey(el, el.getAttribute('data-key')));
 
-    document.querySelectorAll('[data-key]').forEach(el => {
-      bindHoldKey(el, el.getAttribute('data-key'));
-    });
-
-    // Sprint toggle button in center of D-Pad
     const sprintBtn = document.getElementById('btn-sprint-toggle');
     sprintBtn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -199,9 +242,9 @@ export class UiController {
       sprintBtn.classList.toggle('active', this.sprintToggle);
     });
 
-    // Dedicated tactile action buttons
     document.getElementById('btn-phone').addEventListener('click', () => {
       this.game.sound.unlock();
+      this.vibrate(14);
       if (this.isModalOpen) this.closeModal();
       this.game.phone.toggle();
     });
@@ -209,6 +252,7 @@ export class UiController {
     document.querySelectorAll('[data-weapon]').forEach(btn => {
       btn.addEventListener('click', () => {
         this.game.sound.unlock();
+        this.vibrate(12);
         this.game.selectWeaponIndex(Number(btn.getAttribute('data-weapon')));
       });
     });
@@ -220,20 +264,33 @@ export class UiController {
 
     document.getElementById('btn-interact').addEventListener('click', () => {
       this.game.sound.unlock();
+      this.vibrate(14);
       this.game.handleInteract();
     });
 
     document.getElementById('btn-car-exit').addEventListener('click', () => {
       this.game.sound.unlock();
-      this.game.handleInteract();
+      this.game._tryExitVehicle();
     });
 
     const jetExitBtn = document.getElementById('btn-jet-exit');
     if (jetExitBtn) {
       jetExitBtn.addEventListener('click', () => {
         this.game.sound.unlock();
-        this.game.handleInteract();
+        this.game._tryExitVehicle();
       });
+    }
+
+    // In-vehicle Radio toggle buttons (#195)
+    for (const id of ['btn-radio', 'btn-air-radio']) {
+      const rBtn = document.getElementById(id);
+      if (rBtn) {
+        rBtn.addEventListener('click', () => {
+          this.game.sound.unlock();
+          this.vibrate(12);
+          this._cycleRadio();
+        });
+      }
     }
 
     document.getElementById('btn-siren').addEventListener('click', () => {
@@ -255,8 +312,9 @@ export class UiController {
     const stopFire = () => { this.input.fire = false; fireBtn.classList.remove('active'); };
     fireBtn.addEventListener('pointerup', stopFire);
     fireBtn.addEventListener('pointercancel', stopFire);
+    fireBtn.addEventListener('lostpointercapture', stopFire);
 
-    // Right-half touch-drag camera look zone (no joystick!)
+    // Right-half touch-drag camera look zone with sensitivity & auto-recenter tracking (#162, #163, #204)
     const lookZone = document.getElementById('camera-look-zone');
     let activeLookId = null;
     let lastX = 0, lastY = 0;
@@ -266,20 +324,28 @@ export class UiController {
       activeLookId = e.pointerId;
       lastX = e.clientX;
       lastY = e.clientY;
-      lookZone.setPointerCapture?.(e.pointerId);
+      try { lookZone.setPointerCapture?.(e.pointerId); } catch (_) {}
     });
     lookZone.addEventListener('pointermove', (e) => {
       if (e.pointerId !== activeLookId) return;
+      const sens = this.game.graphics?.camSensitivity ?? 1.0;
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
       lastX = e.clientX;
       lastY = e.clientY;
-      this.cameraDragDelta.x += dx * 0.0058;
-      this.cameraDragDelta.y += dy * 0.0044;
+      this.cameraDragDelta.x += dx * 0.0058 * sens;
+      this.cameraDragDelta.y += dy * 0.0044 * sens;
     });
-    const endLook = (e) => { if (e.pointerId === activeLookId) activeLookId = null; };
+    const endLook = (e) => {
+      if (e.pointerId === activeLookId) {
+        activeLookId = null;
+        this.lastLookEndTime = performance.now();
+      }
+    };
     lookZone.addEventListener('pointerup', endLook);
     lookZone.addEventListener('pointercancel', endLook);
+    lookZone.addEventListener('lostpointercapture', endLook);
+    this._activeCleanups.push(() => { activeLookId = null; });
   }
 
   consumeCameraDelta() {
@@ -302,6 +368,7 @@ export class UiController {
   }
 
   openModal(title, html, onMount = null, onClose = null) {
+    this.releaseAllTouchInputs();
     this.isModalOpen = true;
     this.onModalCloseCb = onClose;
     this.modalTitle.textContent = title;
@@ -320,11 +387,33 @@ export class UiController {
     this.modalOverlay.classList.remove('open');
   }
 
+  // FIFO Toast Stack (max 2 visible, 2.4s each #160, #205)
   showToast(msg) {
-    this.toastBox.textContent = msg;
-    this.toastBox.classList.add('show');
-    clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => this.toastBox.classList.remove('show'), 4200);
+    if (!this.toastStack || !msg) return;
+    if (this._toastQueue.length >= 4) this._toastQueue.shift();
+    this._toastQueue.push(msg);
+    this._pumpToastQueue();
+  }
+
+  _pumpToastQueue() {
+    if (!this.toastStack) return;
+    while (this._activeToasts < 2 && this._toastQueue.length > 0) {
+      const msg = this._toastQueue.shift();
+      this._activeToasts++;
+      const el = document.createElement('div');
+      el.className = 'toast-item';
+      el.textContent = msg;
+      this.toastStack.appendChild(el);
+      requestAnimationFrame(() => el.classList.add('show'));
+      setTimeout(() => {
+        el.classList.remove('show');
+        setTimeout(() => {
+          el.remove();
+          this._activeToasts = Math.max(0, this._activeToasts - 1);
+          this._pumpToastQueue();
+        }, 240);
+      }, 2400);
+    }
   }
 
   showPoliceRadio(msg) {
@@ -334,7 +423,7 @@ export class UiController {
     clearTimeout(this.policeRadioTimer);
     this.policeRadioTimer = setTimeout(() => {
       if (this.policeRadioBar) this.policeRadioBar.style.display = 'none';
-    }, 3600);
+    }, 3400);
   }
 
   updateArrestProgress(ratio) {
@@ -359,7 +448,6 @@ export class UiController {
     this.cashDeltaTimer = setTimeout(() => this.cashDeltaEl?.classList.remove('show'), 2200);
   }
 
-  // Exact 1.5s Hospital Crash Fade (0.4s fade-out, 0.7s black hold, 0.4s fade-in)
   triggerCrashFade(label, onBlackMidpoint, onComplete) {
     if (!this.crashFadeEl) {
       if (onBlackMidpoint) onBlackMidpoint();
@@ -372,65 +460,72 @@ export class UiController {
       if (onBlackMidpoint) onBlackMidpoint();
       setTimeout(() => {
         this.crashFadeEl.classList.remove('active');
-        setTimeout(() => {
-          if (onComplete) onComplete();
-        }, 400);
+        setTimeout(() => { if (onComplete) onComplete(); }, 400);
       }, 700);
     }, 400);
   }
 
-  showNpcDialogue(speaker, line) {
-    if (!this.npcDialogBox) {
-      this.showToast(`${speaker}: "${line}"`);
-      return;
-    }
-    this.npcSpeakerEl.textContent = speaker;
-    this.npcLineEl.textContent = `"${line}"`;
-    this.npcDialogBox.classList.add('show');
-    clearTimeout(this.npcDialogTimer);
-    this.npcDialogTimer = setTimeout(() => this.npcDialogBox.classList.remove('show'), 5200);
-  }
-
-  // --- SHOP & ELEVATOR MODALS ---
+  // --- GUNSHOP MODAL (#149-#151, #165: unaffordable disabled, armor disabled at 100%, 350ms anti-double-tap, REP price modifier) ---
   openGunShopModal() {
     const s = this.game.state;
+    const totalFunds = (s.cashEur || 0) + (s.bankBalanceEur || 0);
     const items = [
       { id: 'pistol', name: 'Pistola Semiautomatica 9mm', price: 220, ammoPrice: 45, ammoAdd: 36 },
       { id: 'shotgun', name: 'Fucile a Pompa Tattico', price: 680, ammoPrice: 70, ammoAdd: 16 },
-      { id: 'smg', name: 'Mitraglietta Compatta SMG', price: 1150, ammoPrice: 95, ammoAdd: 60 }
+      { id: 'smg', name: 'Mitragliatrice Compatta SMG', price: 1150, ammoPrice: 95, ammoAdd: 60 }
     ];
+    const armorPrice = this.game.economy.getRepAdjustedPrice(240);
+    const armorFull = s.armor >= 100;
+    const canArmor = !armorFull && totalFunds >= armorPrice;
+
     const html = `
+      <div class="ui-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+          <h4>Armeria — Equipaggiamento & Munizioni</h4>
+          ${this.game.economy.getRepPriceBadge()}
+        </div>
+      </div>
       <div class="ui-grid">
         ${items.map(w => {
           const owned = s.ownedWeapons.includes(w.id);
+          const p = this.game.economy.getRepAdjustedPrice(owned ? w.ammoPrice : w.price);
+          const canBuy = totalFunds >= p;
           return `
             <div class="ui-card">
               <h4>${w.name}</h4>
-              <p class="mono">Munizioni possedute: ${s.ammo[w.id] || 0}</p>
+              <p class="mono">Munizioni: ${s.ammo[w.id] || 0}</p>
               ${!owned
-                ? `<button class="ui-btn" data-buy-w="${w.id}" data-price="${w.price}">Acquista Arma — €${w.price}</button>`
-                : `<button class="ui-btn secondary" data-buy-ammo="${w.id}" data-price="${w.ammoPrice}" data-amt="${w.ammoAdd}">Ricarica +${w.ammoAdd} colpi — €${w.ammoPrice}</button>`
+                ? `<button class="ui-btn" data-buy-w="${w.id}" data-price="${p}" ${canBuy ? '' : 'disabled'}>${canBuy ? `Acquista Arma — €${p}` : `Fondi insufficienti (€${p})`}</button>`
+                : `<button class="ui-btn secondary" data-buy-ammo="${w.id}" data-price="${p}" data-amt="${w.ammoAdd}" ${canBuy ? '' : 'disabled'}>${canBuy ? `Ricarica +${w.ammoAdd} colpi — €${p}` : `Fondi insufficienti (€${p})`}</button>`
               }
             </div>
           `;
         }).join('')}
         <div class="ui-card">
           <h4>Giubbotto Antiproiettile</h4>
-          <p>Ripristina l'Armatura al 100% (attuale: ${s.armor}%).</p>
-          <button class="ui-btn success" id="buy-armor">Acquista Giubbotto — €240</button>
+          <p>Armatura attuale: <strong>${s.armor}%</strong>.</p>
+          <button class="ui-btn success" id="buy-armor" ${canArmor ? '' : 'disabled'}>${armorFull ? 'Armatura già al 100%' : `Acquista Giubbotto — €${armorPrice}`}</button>
         </div>
       </div>
     `;
     this.openModal('Armeria — Armi, Munizioni & Giubbotto', html, (body) => {
+      const guard = () => {
+        const now = performance.now();
+        if (now - this._lastBuyTs < 350) return false;
+        this._lastBuyTs = now;
+        return true;
+      };
       body.querySelectorAll('[data-buy-w]').forEach(btn => {
         btn.onclick = () => {
+          if (!guard()) return;
           const id = btn.getAttribute('data-buy-w');
           const price = Number(btn.getAttribute('data-price'));
-          if (this.game.spendCash(price) || this.game.spendBank(price, `Armeria ${id}`)) {
+          const res = this.game.economy.payFlexible(price, `Armeria ${WEAPON_META[id]?.name || id}`);
+          if (res.ok) {
             if (!s.ownedWeapons.includes(id)) s.ownedWeapons.push(id);
             s.ammo[id] = (s.ammo[id] || 0) + 32;
             this.game.sound.playCashRegister();
-            this.showToast(`Acquistata arma: ${id.toUpperCase()}!`);
+            this.showToast(`Acquistata: ${WEAPON_META[id]?.name || id} (${res.via})!`);
             this.game.syncCloudNow();
             this.openGunShopModal();
           } else this.showToast('Fondi insufficienti.');
@@ -438,60 +533,77 @@ export class UiController {
       });
       body.querySelectorAll('[data-buy-ammo]').forEach(btn => {
         btn.onclick = () => {
+          if (!guard()) return;
           const id = btn.getAttribute('data-buy-ammo');
           const price = Number(btn.getAttribute('data-price'));
           const amt = Number(btn.getAttribute('data-amt'));
-          if (this.game.spendCash(price) || this.game.spendBank(price, `Munizioni ${id}`)) {
+          const res = this.game.economy.payFlexible(price, `Munizioni ${WEAPON_META[id]?.name || id}`);
+          if (res.ok) {
             s.ammo[id] = (s.ammo[id] || 0) + amt;
             this.game.sound.playCashRegister();
-            this.showToast(`+${amt} munizioni per ${id.toUpperCase()}!`);
+            this.showToast(`+${amt} colpi per ${WEAPON_META[id]?.name || id} (${res.via})!`);
             this.game.syncCloudNow();
             this.openGunShopModal();
           } else this.showToast('Fondi insufficienti.');
         };
       });
       body.querySelector('#buy-armor').onclick = () => {
-        if (this.game.spendCash(240) || this.game.spendBank(240, 'Giubbotto Antiproiettile')) {
+        if (!guard() || s.armor >= 100) return;
+        const res = this.game.economy.payFlexible(armorPrice, 'Giubbotto Antiproiettile');
+        if (res.ok) {
           s.armor = 100;
           this.game.sound.playCashRegister();
-          this.showToast('Giubbotto Antiproiettile equipaggiato (100%)!');
+          this.showToast(`Giubbotto al 100% (${res.via})!`);
           this.game.syncCloudNow();
           this.openGunShopModal();
-        } else this.showToast('Servono €240.');
+        } else this.showToast('Fondi insufficienti.');
       };
     });
   }
 
+  // --- CLOTHING MODAL (#144, #145: swatches, Carta Banca fallback, persist outfitId) ---
   openClothingModal() {
+    const curId = this.game.state.outfitId || 'noir';
     const outfits = [
-      { name: 'Completo Noir Metropoli', hex: '#1E293B', price: 80 },
-      { name: 'Giacca Rosso Corsa', hex: '#DC2626', price: 110 },
-      { name: 'Camice Medico Bianco', hex: '#F8FAFC', price: 90 },
-      { name: 'Abito Blu Executive', hex: '#1D4ED8', price: 140 },
-      { name: 'Giacca Ambra Street', hex: '#D97706', price: 95 },
-      { name: 'Verde Militare Colline', hex: '#3F6212', price: 85 }
+      { id: 'noir', name: 'Completo Noir Metropoli', hex: '#1E293B', price: 80 },
+      { id: 'rosso', name: 'Giacca Rosso Corsa', hex: '#DC2626', price: 110 },
+      { id: 'medico', name: 'Camice Medico Bianco', hex: '#F8FAFC', price: 90 },
+      { id: 'exec', name: 'Abito Blu Executive', hex: '#1D4ED8', price: 140 },
+      { id: 'ambra', name: 'Giacca Ambra Street', hex: '#D97706', price: 95 },
+      { id: 'colline', name: 'Verde Militare Colline', hex: '#3F6212', price: 85 }
     ];
     const html = `
       <div class="ui-grid">
-        ${outfits.map(o => `
-          <div class="ui-card">
-            <div style="height:22px;border-radius:6px;background:${o.hex};border:1px solid rgba(255,255,255,0.2)"></div>
-            <h4>${o.name}</h4>
-            <button class="ui-btn" data-outfit="${o.hex}" data-price="${o.price}">Indossa — €${o.price}</button>
-          </div>
-        `).join('')}
+        ${outfits.map(o => {
+          const active = o.id === curId;
+          const p = this.game.economy.getRepAdjustedPrice(o.price);
+          return `
+            <div class="ui-card">
+              <div style="display:flex;align-items:center;gap:10px">
+                <span class="swatch ${active ? 'active' : ''}" style="background:${o.hex}"></span>
+                <h4>${o.name}</h4>
+              </div>
+              <button class="ui-btn ${active ? 'secondary' : ''}" data-outfit-id="${o.id}" data-outfit="${o.hex}" data-price="${p}" ${active ? 'disabled' : ''}>
+                ${active ? 'Indossato' : `Indossa — €${p}`}
+              </button>
+            </div>
+          `;
+        }).join('')}
       </div>
     `;
     this.openModal('Negozio Abbigliamento — Mall Galleria', html, (body) => {
       body.querySelectorAll('[data-outfit]').forEach(btn => {
         btn.onclick = () => {
+          const id = btn.getAttribute('data-outfit-id');
           const hex = btn.getAttribute('data-outfit');
           const price = Number(btn.getAttribute('data-price'));
-          if (this.game.spendCash(price) || this.game.spendBank(price, 'Abbigliamento Mall')) {
+          const res = this.game.economy.payFlexible(price, 'Abbigliamento Mall');
+          if (res.ok) {
+            this.game.state.outfitId = id;
             this.game.state.outfitColor = hex;
             this.game.playerRig.setShirtColor(hex);
             this.game.sound.playCashRegister();
-            this.showToast('Nuovo look applicato!');
+            this.showToast(`Nuovo look applicato (${res.via})!`);
             this.game.syncCloudNow();
             this.closeModal();
           } else this.showToast('Fondi insufficienti.');
@@ -500,24 +612,31 @@ export class UiController {
     });
   }
 
+  // --- CLEAN ELEVATOR MODAL (#207) ---
   openElevatorModal(building) {
     const cur = this.game.interiors.activeFloor;
     const floors = [
-      { f: 0, code: 'P0', label: 'Hall / Uscita su Strada' },
-      { f: 10, code: 'P10', label: 'Appartamento / Suite (Letto per dormire +8h)' },
-      { f: 20, code: 'P20', label: 'Attico Panoramico (Vetrate reali su città e meteo)' },
-      { f: 30, code: 'T', label: 'Tetto Panoramico & Eliporto' }
+      { f: 0, code: 'P0', title: 'Hall Principale', sub: 'Reception e uscita su strada' },
+      { f: 10, code: 'P10', title: 'Suite Panoramica', sub: 'Soggiorno TV, letto (+8h) e bagno' },
+      { f: 20, code: 'P20', title: 'Attico Executive', sub: 'Vetrate 360°, TV e soggiorno di lusso' },
+      { f: 30, code: 'T', title: 'Tetto & Eliporto', sub: 'Binocolo panoramico e pista elicotteri' }
     ];
     const html = `
       <div class="ui-card">
-        <h4>Ascensore 3D — ${building.name}</h4>
-        <p>Seleziona il piano di destinazione sulla pulsantiera:</p>
-        <div class="ui-grid">
-          ${floors.map(fl => `
-            <button class="ui-btn ${fl.f === cur ? 'secondary' : ''}" data-floor="${fl.f}" ${fl.f === cur ? 'disabled' : ''}>
-              [${fl.code}] ${fl.label}
-            </button>
-          `).join('')}
+        <h4>Ascensore — ${building.name}</h4>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+          ${floors.map(fl => {
+            const isCur = fl.f === cur;
+            return `
+              <button class="elev-row ${isCur ? 'current' : ''}" data-floor="${fl.f}" ${isCur ? 'disabled' : ''}>
+                <div style="text-align:left">
+                  <div style="font-weight:700;font-size:13px;color:#f8fafc">[${fl.code}] ${fl.title}</div>
+                  <div style="font-size:11px;color:#94a3b8">${fl.sub}</div>
+                </div>
+                ${isCur ? '<span class="pill green">ATTUALE</span>' : '<span class="pill cyan">VAI →</span>'}
+              </button>
+            `;
+          }).join('')}
         </div>
       </div>
     `;
@@ -530,6 +649,7 @@ export class UiController {
           this.game.player.y = sp.y;
           this.game.player.z = sp.z;
           this.game.state.elevatorFloor = fl;
+          this.game._snapCameraToPlayer();
           this.showToast(`Ascensore arrivato al piano ${fl === 30 ? 'T (Tetto)' : 'P' + fl}`);
           this.closeModal();
           this.game.syncCloudNow();
@@ -538,91 +658,141 @@ export class UiController {
     });
   }
 
-  updateHud(dateParts, weatherKey, zoneName, promptText) {
-    const s = this.game.state;
-    const wMeta = WEATHER_META[weatherKey] || WEATHER_META.SERENO;
-    const weatherIcon = getWeatherDisplayIcon(weatherKey, dateParts.hour);
+  _setTextDirty(key, el, val) {
+    if (!el || this._hudCache[key] === val) return;
+    this._hudCache[key] = val;
+    el.textContent = val;
+  }
 
-    this.clockEl.textContent = dateParts.formatted;
-    this.weatherEl.textContent = `${weatherIcon} ${wMeta.label}`;
-    this.zoneEl.textContent = zoneName;
-    this.hpFill.style.width = `${Math.max(0, Math.min(100, s.health))}%`;
-    this.armorFill.style.width = `${Math.max(0, Math.min(100, s.armor))}%`;
-    this.cashEl.textContent = `€${Math.floor(s.cashEur).toLocaleString('it-IT')}`;
-    this.bankEl.textContent = `Banca €${Math.floor(s.bankBalanceEur).toLocaleString('it-IT')}`;
-    this.repEl.textContent = `REP ${s.reputation}`;
-    this.wantedEl.textContent = '★'.repeat(s.wantedLevel) + '☆'.repeat(5 - s.wantedLevel);
+  updateHud(dt, dateParts, weatherKey, zoneName, promptText) {
+    // 10 Hz throttled HUD DOM updates (#213)
+    this._hudAcc += dt;
+    if (this._hudAcc >= 0.1) {
+      this._hudAcc = 0;
+      const s = this.game.state;
+      const wMeta = WEATHER_META[weatherKey] || WEATHER_META.SERENO;
+      const weatherIcon = getWeatherDisplayIcon(weatherKey, dateParts.hour);
 
-    const wId = this.game.currentWeaponId;
-    const wNames = { pistol: 'Pistola', shotgun: 'Fucile Pompa', smg: 'SMG' };
-    this.weaponEl.textContent = `${wNames[wId] || wId} ${s.ammo[wId] || 0}`;
+      this._setTextDirty('clock', this.clockEl, dateParts.formatted);
+      this._setTextDirty('weather', this.weatherEl, `${weatherIcon} ${wMeta.label}`);
+      this._setTextDirty('zone', this.zoneEl, zoneName);
 
-    // Visible active & unowned states on weapon slots [1, 2, 3]
-    const wOrder = ['pistol', 'shotgun', 'smg'];
-    for (let i = 0; i < this.weaponBtns.length; i++) {
-      const btn = this.weaponBtns[i];
-      const slotId = wOrder[i];
-      const owned = s.ownedWeapons.includes(slotId);
-      btn.classList.toggle('is-active', owned && wId === slotId);
-      btn.classList.toggle('unowned', !owned);
-    }
+      const hpPct = `${Math.max(0, Math.min(100, Math.round(s.health)))}%`;
+      if (this._hudCache.hp !== hpPct) { this._hudCache.hp = hpPct; this.hpFill.style.width = hpPct; }
+      const armPct = `${Math.max(0, Math.min(100, Math.round(s.armor)))}%`;
+      if (this._hudCache.arm !== armPct) { this._hudCache.arm = armPct; this.armorFill.style.width = armPct; }
+      if (this.energyFill) {
+        const enPct = `${Math.max(0, Math.min(100, Math.round(s.energy ?? 100)))}%`;
+        if (this._hudCache.en !== enPct) { this._hudCache.en = enPct; this.energyFill.style.width = enPct; }
+      }
+      if (this.oxygenBox && this.oxygenFill) {
+        const showOx = this.game.isSwimming || this.game.oxygen < 99;
+        this.oxygenBox.style.display = showOx ? 'flex' : 'none';
+        if (showOx) this.oxygenFill.style.width = `${Math.max(0, Math.min(100, Math.round(this.game.oxygen)))}%`;
+      }
 
-    const pv = this.game.playerVehicle;
-    if (this.crosshairEl) {
-      const showCrosshair = !pv && !this.isModalOpen && !this.game.phone.isOpen && Boolean(this.game.currentWeaponId);
-      this.crosshairEl.style.display = showCrosshair ? 'block' : 'none';
-    }
+      this._setTextDirty('cash', this.cashEl, `€${Math.floor(s.cashEur).toLocaleString('it-IT')}`);
+      this._setTextDirty('bank', this.bankEl, `Banca €${Math.floor(s.bankBalanceEur).toLocaleString('it-IT')}`);
 
-    if (pv) {
-      const kmh = Math.round(Math.abs(pv.speed) * 3.6);
-      if (pv.spec.isAircraft) {
-        const alt = pv.altitude || 0;
-        const onRunway = pv.z >= 565 && pv.z <= 634 && pv.x >= -295 && pv.x <= 215;
-        const mode = pv.airborne ? `VOLO • ALT ${alt}m` : (onRunway ? 'PISTA' : 'STRADA');
-        const hpHtml = (pv.hp !== undefined && pv.hp < 100) ? `<span class="speedo-hp">HP ${Math.max(0, Math.round(pv.hp))}%</span>` : '';
-        this.speedoEl.innerHTML = `<span class="speedo-val">✈ ${kmh}</span><span class="speedo-unit">km/h</span><span class="speedo-gear">${mode}</span>${hpHtml}`;
+      const repTxt = `REP ${s.reputation >= 0 ? '+' : ''}${s.reputation}`;
+      if (this._hudCache.rep !== repTxt) {
+        this._hudCache.rep = repTxt;
+        this.repEl.textContent = repTxt;
+        this.repEl.classList.toggle('rep-pos', s.reputation >= 0);
+        this.repEl.classList.toggle('rep-neg', s.reputation < 0);
+      }
+
+      this._setTextDirty('wanted', this.wantedEl, '★'.repeat(s.wantedLevel) + '☆'.repeat(5 - s.wantedLevel));
+
+      // Italian weapon names + magazine / reserve ammo (#166)
+      const wId = this.game.currentWeaponId;
+      const meta = WEAPON_META[wId] || { name: wId, mag: 12 };
+      const totalAmmo = s.ammo[wId] || 0;
+      const inMag = Math.min(meta.mag, totalAmmo);
+      const reserve = Math.max(0, totalAmmo - inMag);
+      this._setTextDirty('weapon', this.weaponEl, `${meta.name} ${inMag} / ${reserve}`);
+
+      const wOrder = ['pistol', 'shotgun', 'smg'];
+      for (let i = 0; i < this.weaponBtns.length; i++) {
+        const btn = this.weaponBtns[i];
+        const slotId = wOrder[i];
+        const owned = s.ownedWeapons.includes(slotId);
+        btn.classList.toggle('is-active', owned && wId === slotId);
+        btn.classList.toggle('unowned', !owned);
+        const wantLbl = owned ? String(i + 1) : `🔒${i + 1}`;
+        if (btn.textContent !== wantLbl) btn.textContent = wantLbl;
+      }
+
+      const pv = this.game.playerVehicle;
+      if (this.crosshairEl) {
+        const showCrosshair = !pv && !this.isModalOpen && !this.game.phone.isOpen && !this.game.isSwimming && !this.game.tourFlight?.active && Boolean(this.game.currentWeaponId);
+        this.crosshairEl.style.display = showCrosshair ? 'block' : 'none';
+      }
+
+      if (pv) {
+        const kmh = Math.round(Math.abs(pv.speed) * 3.6);
+        let speedHtml = '';
+        if (pv.spec.isAircraft) {
+          const alt = pv.altitude || 0;
+          const mode = pv.surfaceMode || (pv.airborne ? `VOLO • ALT ${alt}m` : 'PISTA');
+          const hpHtml = (pv.hp !== undefined && pv.hp < 100) ? `<span class="speedo-hp">HP ${Math.max(0, Math.round(pv.hp))}%</span>` : '';
+          speedHtml = `<span class="speedo-val">✈ ${kmh}</span><span class="speedo-unit">km/h</span><span class="speedo-gear">${pv.airborne ? `ALT ${alt}m` : mode}</span>${hpHtml}`;
+        } else if (pv.type === 'boat') {
+          speedHtml = `<span class="speedo-val">🚤 ${kmh}</span><span class="speedo-unit">km/h</span><span class="speedo-gear">${pv.nearDock ? 'MOLO' : 'MARE'}</span>`;
+        } else {
+          const gearLbl = pv.gear === 'R' ? 'R' : `M${pv.gear || 1}`;
+          speedHtml = `<span class="speedo-val">${kmh}</span><span class="speedo-unit">km/h</span><span class="speedo-gear">${gearLbl}</span>`;
+        }
+        if (this._hudCache.speedHtml !== speedHtml) {
+          this._hudCache.speedHtml = speedHtml;
+          this.speedoEl.innerHTML = speedHtml;
+        }
+        if (this.sirenBtn) {
+          this.sirenBtn.style.display = pv.spec.emergency ? 'flex' : 'none';
+          this.sirenBtn.classList.toggle('is-active', Boolean(pv.sirenOn));
+        }
+        if (this.driftBtn) this.driftBtn.classList.toggle('is-active', Boolean(this.input.jump || pv.isDrifting));
       } else {
-        const gearLbl = pv.gear === 'R' ? 'R' : `M${pv.gear || 1}`;
-        this.speedoEl.innerHTML = `<span class="speedo-val">${kmh}</span><span class="speedo-unit">km/h</span><span class="speedo-gear">${gearLbl}</span>`;
+        if (this.sirenBtn) { this.sirenBtn.style.display = 'none'; this.sirenBtn.classList.remove('is-active'); }
+        if (this.driftBtn) this.driftBtn.classList.remove('is-active');
       }
-      if (this.sirenBtn) {
-        this.sirenBtn.style.display = pv.spec.emergency ? 'flex' : 'none';
-        this.sirenBtn.classList.toggle('is-active', Boolean(pv.sirenOn));
+
+      if (this.game.world.gpsTarget) {
+        const d = Math.round(Math.hypot(this.game.world.gpsTarget.x - this.game.player.x, this.game.world.gpsTarget.z - this.game.player.z));
+        this.gpsBanner.style.display = 'block';
+        this._setTextDirty('gps', this.gpsBanner, `📍 GPS: ${this.game.world.gpsTarget.name} (${d}m)`);
+      } else {
+        this.gpsBanner.style.display = 'none';
       }
-      if (this.driftBtn) this.driftBtn.classList.toggle('is-active', Boolean(this.input.jump || pv.isDrifting));
-    } else {
-      if (this.sirenBtn) {
-        this.sirenBtn.style.display = 'none';
-        this.sirenBtn.classList.remove('is-active');
+
+      if (this.game.activeMission) {
+        const m = this.game.activeMission;
+        const d = Math.round(Math.hypot(m.x - this.game.player.x, m.z - this.game.player.z));
+        const tStr = m.timeLeft !== undefined ? ` • ${Math.max(0, Math.ceil(m.timeLeft))}s` : '';
+        this.missionBanner.style.display = 'block';
+        this._setTextDirty('mis', this.missionBanner, `🎯 ${m.title} (${d}m${tStr})`);
+      } else if (this.game.activities?.activeRace) {
+        const ar = this.game.activities.activeRace;
+        this.missionBanner.style.display = 'block';
+        this._setTextDirty('mis', this.missionBanner, `🏁 ${ar.race.name} • CP ${ar.cpIdx + 1}/${ar.race.checkpoints.length} • ${ar.elapsed.toFixed(1)}s`);
+      } else {
+        this.missionBanner.style.display = 'none';
       }
-      if (this.driftBtn) this.driftBtn.classList.remove('is-active');
+
+      if (promptText && !this.isModalOpen && !this.game.phone.isOpen) {
+        this.promptBtn.style.display = 'flex';
+        this._setTextDirty('prompt', this.promptLabel, promptText);
+      } else {
+        this.promptBtn.style.display = 'none';
+      }
     }
 
-    if (this.game.world.gpsTarget) {
-      const d = Math.round(Math.hypot(this.game.world.gpsTarget.x - this.game.player.x, this.game.world.gpsTarget.z - this.game.player.z));
-      this.gpsBanner.style.display = 'block';
-      this.gpsBanner.textContent = `📍 GPS: ${this.game.world.gpsTarget.name} (${d}m)`;
-    } else {
-      this.gpsBanner.style.display = 'none';
+    // 15 Hz throttled Minimap with rounded-rect clipping (#206, #213)
+    this._mapAcc += dt;
+    if (this._mapAcc >= 0.066) {
+      this._mapAcc = 0;
+      this._drawRotatingMinimap();
     }
-
-    if (this.game.activeMission) {
-      const m = this.game.activeMission;
-      const d = Math.round(Math.hypot(m.x - this.game.player.x, m.z - this.game.player.z));
-      this.missionBanner.style.display = 'block';
-      this.missionBanner.textContent = `🎯 ${m.title} (${d}m)`;
-    } else {
-      this.missionBanner.style.display = 'none';
-    }
-
-    if (promptText && !this.game.playerVehicle && !this.isModalOpen && !this.game.phone.isOpen) {
-      this.promptBtn.style.display = 'flex';
-      this.promptLabel.textContent = promptText;
-    } else {
-      this.promptBtn.style.display = 'none';
-    }
-
-    this._drawRotatingMinimap();
   }
 
   _drawRotatingMinimap() {
@@ -630,14 +800,24 @@ export class UiController {
     const W = this.minimapCanvas.width;
     const H = this.minimapCanvas.height;
     const cx = W / 2, cy = H / 2;
-    const scale = 0.28; // world meters -> pixels
+    const scale = 0.27;
 
     const px = this.game.player.x;
     const pz = this.game.player.z;
-    // Heading-up rotation aligned with vehicle heading while driving, camera yaw on foot
     const yaw = this.game.playerVehicle ? this.game.playerVehicle.heading : this.game.cameraYaw;
 
-    // 360° Mediterranean Ocean background
+    ctx.save();
+    // Rounded-rect clipping path (#206)
+    const r = 14;
+    ctx.beginPath();
+    ctx.moveTo(r, 0);
+    ctx.lineTo(W - r, 0); ctx.quadraticCurveTo(W, 0, W, r);
+    ctx.lineTo(W, H - r); ctx.quadraticCurveTo(W, H, W - r, H);
+    ctx.lineTo(r, H); ctx.quadraticCurveTo(0, H, 0, H - r);
+    ctx.lineTo(0, r); ctx.quadraticCurveTo(0, 0, r, 0);
+    ctx.closePath();
+    ctx.clip();
+
     ctx.fillStyle = '#0d3b52';
     ctx.fillRect(0, 0, W, H);
 
@@ -645,15 +825,13 @@ export class UiController {
     ctx.translate(cx, cy);
     ctx.rotate(yaw);
 
-    // Draw exact organic Mediterranean Island landmass polygon with warm sand shoreline
     if (this._islandPoly && this._islandPoly.length > 2) {
       ctx.beginPath();
       for (let i = 0; i < this._islandPoly.length; i++) {
         const pt = this._islandPoly[i];
         const mx = (pt.x - px) * scale;
         const mz = (pt.z - pz) * scale;
-        if (i === 0) ctx.moveTo(mx, mz);
-        else ctx.lineTo(mx, mz);
+        if (i === 0) ctx.moveTo(mx, mz); else ctx.lineTo(mx, mz);
       }
       ctx.closePath();
       ctx.fillStyle = '#1f2f24';
@@ -663,13 +841,11 @@ export class UiController {
       ctx.stroke();
     }
 
-    // Draw Coastal Airport Runway
     ctx.fillStyle = '#475569';
     ctx.fillRect((-260 - px) * scale, (580 - pz) * scale, 440 * scale, 38 * scale);
 
-    // Draw Expanded Metropoli 10x10 grid
     ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 2.6;
+    ctx.lineWidth = 2.5;
     for (let i = -5; i <= 5; i++) {
       const p = i * 66;
       ctx.beginPath();
@@ -681,78 +857,60 @@ export class UiController {
       ctx.lineTo((335 - px) * scale, (p - pz) * scale);
       ctx.stroke();
     }
-    // High Mountain Viaducts & Airport Highway in amber
-    ctx.strokeStyle = '#f59e0b';
-    ctx.lineWidth = 3.8;
-    ctx.beginPath();
-    ctx.moveTo((0 - px) * scale, (-335 - pz) * scale);
-    ctx.lineTo((0 - px) * scale, (-880 - pz) * scale);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo((335 - px) * scale, (0 - pz) * scale);
-    ctx.lineTo((940 - px) * scale, (0 - pz) * scale);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo((-66 - px) * scale, (335 - pz) * scale);
-    ctx.lineTo((-66 - px) * scale, (545 - pz) * scale);
-    ctx.stroke();
 
-    // Enterable landmark dots
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 3.6;
+    ctx.beginPath(); ctx.moveTo((0 - px) * scale, (-335 - pz) * scale); ctx.lineTo((0 - px) * scale, (-880 - pz) * scale); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo((335 - px) * scale, (0 - pz) * scale); ctx.lineTo((940 - px) * scale, (0 - pz) * scale); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo((-66 - px) * scale, (335 - pz) * scale); ctx.lineTo((-66 - px) * scale, (545 - pz) * scale); ctx.stroke();
+
     for (const b of this.game.world.buildings) {
       const rx = (b.entryX - px) * scale;
       const rz = (b.entryZ - pz) * scale;
       if (rx * rx + rz * rz > 9500) continue;
       ctx.fillStyle = b.neonColor || '#38bdf8';
-      ctx.fillRect(rx - 2.5, rz - 2.5, 5, 5);
+      ctx.fillRect(rx - 2.3, rz - 2.3, 4.6, 4.6);
     }
 
-    // Police vehicles blinking red/blue
     for (const v of this.game.vehicles.vehicles) {
       if (v.type !== 'polizia') continue;
       const rx = (v.x - px) * scale;
       const rz = (v.z - pz) * scale;
       ctx.fillStyle = this.game.state.wantedLevel > 0 ? '#ef4444' : '#38bdf8';
       ctx.beginPath();
-      ctx.arc(rx, rz, 3, 0, Math.PI * 2);
+      ctx.arc(rx, rz, 2.8, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // GPS target beacon (on-radar target ring OR crisp directional perimeter arrow when off-radar)
     if (this.game.world.gpsTarget) {
       const tx = (this.game.world.gpsTarget.x - px) * scale;
       const tz = (this.game.world.gpsTarget.z - pz) * scale;
       const dist = Math.hypot(tx, tz);
       const ang = Math.atan2(tz, tx);
-      if (dist > 54) {
+      if (dist > 52) {
         ctx.save();
-        ctx.translate(Math.cos(ang) * 54, Math.sin(ang) * 54);
+        ctx.translate(Math.cos(ang) * 52, Math.sin(ang) * 52);
         ctx.rotate(ang);
         ctx.fillStyle = '#38bdf8';
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.moveTo(7.5, 0);
-        ctx.lineTo(-4.5, -5.2);
-        ctx.lineTo(-2.2, 0);
-        ctx.lineTo(-4.5, 5.2);
+        ctx.moveTo(7.2, 0); ctx.lineTo(-4.4, -4.8); ctx.lineTo(-2.0, 0); ctx.lineTo(-4.4, 4.8);
         ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
+        ctx.fill(); ctx.stroke();
         ctx.restore();
       } else {
         ctx.fillStyle = '#38bdf8';
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.arc(tx, tz, 4.8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+        ctx.arc(tx, tz, 4.6, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
       }
     }
 
     ctx.restore();
 
-    // Player center heading arrow
     ctx.fillStyle = '#f59e0b';
     ctx.beginPath();
     ctx.moveTo(cx, cy - 7);
@@ -760,5 +918,6 @@ export class UiController {
     ctx.lineTo(cx + 5, cy + 5);
     ctx.closePath();
     ctx.fill();
+    ctx.restore();
   }
 }

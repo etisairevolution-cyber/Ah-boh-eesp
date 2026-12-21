@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.util.Log
@@ -34,16 +36,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -63,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -148,6 +156,7 @@ fun GameHostScreen(
     viewModel: GameViewModel,
     onExitToTitle: () -> Unit
 ) {
+    val context = LocalContext.current
     val syncBadge by viewModel.syncBadge.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
@@ -156,6 +165,7 @@ fun GameHostScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webReady by remember { mutableStateOf(false) }
     var showSaveBadge by remember { mutableStateOf(false) }
+    var localNotice by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(syncBadge) {
         when (syncBadge) {
@@ -170,6 +180,13 @@ fun GameHostScreen(
             SaveBadgeState.IDLE -> {
                 showSaveBadge = false
             }
+        }
+    }
+
+    LaunchedEffect(localNotice) {
+        if (localNotice != null) {
+            delay(2600L)
+            localNotice = null
         }
     }
 
@@ -218,6 +235,8 @@ fun GameHostScreen(
             onGraphicsClosedCb = { graphicsModalOpen = false }
         )
     }
+
+    val copiedText = stringResource(R.string.diagnostics_copied)
 
     Box(
         modifier = Modifier
@@ -279,67 +298,15 @@ fun GameHostScreen(
             }
         )
 
-        // Compact local save status + pause button in top-right safe area
-        Row(
+        // Top-right pause button with curved-edge margin + save badge directly underneath
+        Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(top = 12.dp, end = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(top = 12.dp, end = 14.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            AnimatedVisibility(
-                visible = showSaveBadge,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val (icon, tint, label) = when (syncBadge) {
-                            SaveBadgeState.SAVING -> Triple(
-                                Icons.Filled.Save,
-                                MaterialTheme.colorScheme.secondary,
-                                stringResource(R.string.local_saving)
-                            )
-                            SaveBadgeState.SAVED -> Triple(
-                                Icons.Filled.CheckCircle,
-                                MaterialTheme.colorScheme.tertiary,
-                                stringResource(R.string.local_saved)
-                            )
-                            SaveBadgeState.ERROR -> Triple(
-                                Icons.Filled.ErrorOutline,
-                                MaterialTheme.colorScheme.error,
-                                stringResource(R.string.local_error)
-                            )
-                            SaveBadgeState.IDLE -> Triple(
-                                Icons.Filled.Save,
-                                MaterialTheme.colorScheme.onSurfaceVariant,
-                                stringResource(R.string.local_ready)
-                            )
-                        }
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = label,
-                            tint = tint,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
@@ -350,11 +317,63 @@ fun GameHostScreen(
                     modifier = Modifier.testTag("pause_menu_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Pause,
+                        imageVector = Icons.Filled.Menu,
                         contentDescription = stringResource(R.string.cd_pause_menu),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(22.dp)
                     )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showSaveBadge,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        val (icon, tint, label) = when (syncBadge) {
+                            SaveBadgeState.SAVING -> Triple(
+                                Icons.Filled.Refresh,
+                                MaterialTheme.colorScheme.secondary,
+                                stringResource(R.string.local_saving)
+                            )
+                            SaveBadgeState.SAVED -> Triple(
+                                Icons.Filled.CheckCircle,
+                                MaterialTheme.colorScheme.tertiary,
+                                stringResource(R.string.local_saved)
+                            )
+                            SaveBadgeState.ERROR -> Triple(
+                                Icons.Filled.Warning,
+                                MaterialTheme.colorScheme.error,
+                                stringResource(R.string.local_error)
+                            )
+                            SaveBadgeState.IDLE -> Triple(
+                                Icons.Filled.Check,
+                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                stringResource(R.string.local_ready)
+                            )
+                        }
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            tint = tint,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
         }
@@ -369,13 +388,14 @@ fun GameHostScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color(0xCC070A10))
-                    .windowInsetsPadding(WindowInsets.safeDrawing),
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(16.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Card(
                     modifier = Modifier
-                        .fillMaxWidth(0.76f)
-                        .widthIn(max = 520.dp),
+                        .fillMaxWidth(0.80f)
+                        .widthIn(max = 540.dp),
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
@@ -383,8 +403,9 @@ fun GameHostScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(22.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -403,11 +424,12 @@ fun GameHostScreen(
                                     color = MaterialTheme.colorScheme.secondary
                                 )
                             }
-                            if (statusBanner != null) {
+                            val bannerText = localNotice ?: statusBanner
+                            if (bannerText != null) {
                                 Text(
-                                    text = statusBanner.orEmpty(),
+                                    text = bannerText,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.tertiary
                                 )
                             }
                         }
@@ -446,7 +468,7 @@ fun GameHostScreen(
                                     .height(48.dp)
                                     .testTag("save_local_button")
                             ) {
-                                Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Filled.Done, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(stringResource(R.string.action_save_local))
                             }
@@ -466,9 +488,57 @@ fun GameHostScreen(
                                 .height(48.dp)
                                 .testTag("graphics_settings_button")
                         ) {
-                            Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.action_graphics_settings))
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    webViewRef?.evaluateJavascript(
+                                        "window.__METROPOLI_EXIT_INTERIOR__ && window.__METROPOLI_EXIT_INTERIOR__();",
+                                        null
+                                    )
+                                    showPauseOverlay = false
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("exit_interior_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.action_exit_interior))
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    webViewRef?.evaluateJavascript(
+                                        "window.__METROPOLI_GET_DIAGNOSTICS__ ? window.__METROPOLI_GET_DIAGNOSTICS__() : '{}';"
+                                    ) { raw ->
+                                        val clean = try {
+                                            JSONObject("{\"v\":$raw}").optString("v", raw ?: "{}")
+                                        } catch (_: Exception) {
+                                            raw ?: "{}"
+                                        }
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Metropoli Diagnostics", clean))
+                                        localNotice = copiedText
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("copy_diagnostics_button")
+                            ) {
+                                Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.action_copy_diagnostics))
+                            }
                         }
 
                         Row(

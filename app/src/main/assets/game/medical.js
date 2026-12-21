@@ -37,10 +37,12 @@ export class MedicalController {
 
   openMedicalShiftHub(building) {
     const s = this.game.state;
+    const isDoctorContract = s.jobId && s.jobId.startsWith('doc_');
     const html = `
       <div class="ui-card">
         <h4>Reparto Sanitario — ${building.name}</h4>
-        <p>Pazienti curati in carriera: <strong>${s.patientsTreated}</strong> | Reputazione: <strong>${s.reputation}</strong> | Lavoro attuale: <strong>${s.jobSpecialty || 'Nessuno (puoi comunque fare tirocinio o assumerti al Centro Impiego)'}</strong></p>
+        <p>Pazienti curati: <strong>${s.patientsTreated}</strong> | REP: <strong>${s.reputation}</strong> | Lavoro: <strong>${s.jobSpecialty || 'Tirocinio libero'}</strong></p>
+        ${isDoctorContract ? '<button class="ui-btn success" id="med-quick-doc" style="margin-top:8px">Turno Visite Mediche Rapide (+€240 netti)</button>' : ''}
       </div>
       <div class="ui-grid">
         <div class="ui-card">
@@ -76,6 +78,8 @@ export class MedicalController {
       </div>
     `;
     this.game.ui.openModal('Carriere Mediche Giocabili', html, (body) => {
+      const qBtn = body.querySelector('#med-quick-doc');
+      if (qBtn) qBtn.onclick = () => this.startGpConsultation();
       body.querySelector('#med-nurse').onclick = () => this.startNurseTriage();
       body.querySelector('#med-surgeon').onclick = () => this.startSurgeonMinigame();
       body.querySelector('#med-er').onclick = () => this.startEmergencyDoctor();
@@ -87,19 +91,20 @@ export class MedicalController {
   _rewardMedicalOutcome(success, netPay, repDelta, msg) {
     const s = this.game.state;
     this.game.workedToday = true;
-    this.game.weather.advanceMinutes(75);
+    this.game.weather.advanceMinutes(45);
     if (success) {
       s.patientsTreated += 1;
       s.reputation += repDelta;
+      if (s.stats) s.stats.lavoriCompletati = (s.stats.lavoriCompletati || 0) + 1;
       this.game.addBankMoney(netPay, `Turno Medico/Sanitario Netto`);
       this.game.sound.playCashRegister();
-      this.game.ui.showToast(`${msg} (+€${netPay} netti, +${repDelta} Reputazione)`);
+      this.game.ui.showToast(`Stipendio netto +€${netPay} • Tasse -10% (${msg})`);
     } else {
       s.reputation = Math.max(-100, s.reputation - Math.abs(repDelta));
-      if (s.jobId && s.jobId.startsWith('doc_') || s.jobId === 'nurse_er') {
+      if ((s.jobId && s.jobId.startsWith('doc_')) || s.jobId === 'nurse_er') {
         s.jobWarnings = Math.min(3, s.jobWarnings + 1);
       }
-      this.game.ui.showToast(`ERRORE CLINICO! ${msg} (Reputazione -${Math.abs(repDelta)}, richiamo registrato)`);
+      this.game.ui.showToast(`ERRORE CLINICO! ${msg} (REP -${Math.abs(repDelta)}, richiamo registrato)`);
     }
     this.game.ui.closeModal();
     this.game.syncCloudNow();

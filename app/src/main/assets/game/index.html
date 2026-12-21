@@ -15,9 +15,9 @@
   <style>
     :root {
       --bg: #0b0f17;
-      --surface: rgba(16, 24, 39, 0.86);
+      --surface: rgba(12, 18, 28, 0.84);
       --surface-solid: #131b2b;
-      --surface-hi: rgba(28, 39, 61, 0.92);
+      --surface-hi: rgba(24, 34, 54, 0.94);
       --primary: #f59e0b;
       --accent: #38bdf8;
       --success: #22c55e;
@@ -25,7 +25,7 @@
       --danger: #ef4444;
       --text: #f8fafc;
       --muted: #94a3b8;
-      --border: rgba(148, 163, 184, 0.25);
+      --border: rgba(148, 163, 184, 0.28);
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
     html, body {
@@ -53,147 +53,207 @@
     .boot-fill { height: 100%; width: 35%; background: linear-gradient(90deg, var(--primary), var(--accent)); animation: bootPulse 1.2s ease-in-out infinite alternate; }
     @keyframes bootPulse { from { width: 25%; } to { width: 92%; } }
 
+    /* Directional Damage Vignette (#161) */
+    #damage-vignette {
+      position: fixed; inset: 0; z-index: 18; pointer-events: none;
+      opacity: 0; transition: opacity 0.16s ease-out;
+      box-shadow: inset 0 0 85px 28px rgba(239, 68, 68, 0.72);
+    }
+
+    /* Cinematic Cutscene Letterbox (#199) */
+    #cutscene-overlay {
+      position: fixed; inset: 0; z-index: 88; pointer-events: none;
+      display: none; flex-direction: column; justify-content: space-between;
+    }
+    #cutscene-overlay.active { display: flex; }
+    .cutscene-bar {
+      width: 100%; height: 13vh; background: #000; display: flex; align-items: center; justify-content: space-between; padding: 0 22px;
+    }
+    #cutscene-caption { font-size: 14px; font-weight: 700; color: #f8fafc; }
+    #btn-skip-cutscene {
+      pointer-events: auto; min-height: 44px; padding: 0 18px; border-radius: 12px;
+      border: 1.5px solid var(--primary); background: rgba(15, 23, 42, 0.92);
+      color: var(--primary); font-weight: 800; font-size: 13px; cursor: pointer;
+    }
+
     /* HUD Layer */
     #hud {
       position: fixed; inset: 0; pointer-events: none; z-index: 20;
     }
     .hud-top-left {
-      position: absolute; top: max(22px, calc(env(safe-area-inset-top) + 12px)); left: max(10px, env(safe-area-inset-left)); display: flex; gap: 8px; align-items: flex-start;
+      position: absolute; top: max(18px, calc(env(safe-area-inset-top) + 10px)); left: max(12px, env(safe-area-inset-left));
+      display: flex; gap: 8px; align-items: flex-start;
     }
     .minimap-wrap {
       width: 102px; height: 102px; border-radius: 14px; overflow: hidden;
       border: 2px solid rgba(56, 189, 248, 0.55); background: #0d3b52;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); position: relative; flex-shrink: 0;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45); position: relative; flex-shrink: 0;
     }
-    #minimap-canvas { width: 100%; height: 100%; display: block; }
+    #minimap-canvas { width: 100%; height: 100%; display: block; border-radius: 12px; }
     #zone-badge {
       position: absolute; bottom: 0; left: 0; right: 0; text-align: center;
       font-size: 9px; font-weight: 700; padding: 2px 4px;
-      background: rgba(11, 15, 23, 0.88); color: var(--accent);
+      background: rgba(11, 15, 23, 0.90); color: var(--accent);
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
     .status-stack {
       display: flex; flex-direction: column; gap: 4px;
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: 13px; padding: 7px 10px; backdrop-filter: blur(8px);
-      width: 204px;
+      border-radius: 13px; padding: 7px 10px;
+      width: 214px;
     }
     .clock-row {
       display: flex; align-items: center; justify-content: space-between; gap: 6px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; font-weight: 700;
     }
     .weather-pill {
       padding: 1px 6px; border-radius: 99px; font-size: 9px; font-weight: 700;
       background: rgba(56, 189, 248, 0.16); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35);
       white-space: nowrap;
     }
-    .bars-row { display: flex; gap: 6px; }
+    .bars-row { display: flex; gap: 5px; }
     .bar-box { flex: 1; height: 6px; background: rgba(255,255,255,0.12); border-radius: 99px; overflow: hidden; }
     .bar-fill { height: 100%; transition: width 0.15s ease; }
     #hp-fill { background: linear-gradient(90deg, #ef4444, #22c55e); }
     #armor-fill { background: linear-gradient(90deg, #0284c7, #38bdf8); }
+    #energy-fill { background: linear-gradient(90deg, #f59e0b, #fde047); }
+    #oxygen-box { display: none; }
+    #oxygen-fill { background: linear-gradient(90deg, #06b6d4, #a5f3fc); }
+
     .stats-row {
       display: flex; align-items: center; justify-content: space-between; gap: 6px;
       font-size: 11px; font-weight: 700; position: relative;
     }
     .money-txt { color: var(--success); font-family: ui-monospace, monospace; }
-    .rep-txt { color: var(--primary); font-family: ui-monospace, monospace; }
+    .rep-txt { font-family: ui-monospace, monospace; font-weight: 800; }
+    .rep-pos { color: #4ade80; }
+    .rep-neg { color: #fb923c; }
+
     #cash-delta {
       position: absolute; left: 0; top: 17px; font-family: ui-monospace, monospace;
       font-size: 12px; font-weight: 900; padding: 2px 7px; border-radius: 8px;
-      background: rgba(11, 15, 23, 0.92); opacity: 0; transform: translateY(4px);
+      background: rgba(11, 15, 23, 0.94); opacity: 0; transform: translateY(4px);
       transition: opacity 0.25s ease, transform 0.25s ease; pointer-events: none; z-index: 30;
     }
     #cash-delta.show { opacity: 1; transform: translateY(0); }
     #cash-delta.pos { color: #4ade80; border: 1px solid rgba(74, 222, 128, 0.55); }
     #cash-delta.neg { color: #f87171; border: 1px solid rgba(248, 113, 113, 0.55); }
     .wanted-row { display: flex; align-items: center; justify-content: space-between; font-size: 11px; }
-    #wanted-stars { letter-spacing: 1.5px; color: #facc15; text-shadow: 0 0 8px rgba(250, 204, 21, 0.7); }
-    #weapon-label { font-size: 10px; color: var(--muted); font-family: ui-monospace, monospace; }
+    #wanted-stars { letter-spacing: 1.5px; color: #facc15; }
+    #weapon-label { font-size: 10px; color: var(--text); font-family: ui-monospace, monospace; font-weight: 700; }
 
-    /* Center-top job / GPS / police radio / arrest / notification banners safely clear of bars */
+    /* Center-top banners safely clear of left status stack & right pause/saved badge (#205) */
     .hud-top-center {
-      position: absolute; top: max(22px, calc(env(safe-area-inset-top) + 12px)); left: 332px; right: 148px;
+      position: absolute; top: max(18px, calc(env(safe-area-inset-top) + 10px));
+      left: 342px; right: 156px;
       display: flex; flex-direction: column; align-items: center; gap: 5px;
     }
-    #gps-banner, #mission-banner, #police-radio-bar {
-      display: none; max-width: 100%; padding: 4px 11px; border-radius: 99px; font-size: 11px; font-weight: 700;
+    #gps-banner, #mission-banner, #police-radio-bar, #tour-subtitles {
+      display: none; max-width: min(100%, calc(100vw - 290px)); padding: 4px 11px; border-radius: 99px; font-size: 11px; font-weight: 700;
       background: var(--surface); border: 1px solid rgba(56, 189, 248, 0.45);
-      color: var(--accent); backdrop-filter: blur(8px);
+      color: var(--accent);
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
     #mission-banner { border-color: rgba(245, 158, 11, 0.6); color: var(--primary); }
     #police-radio-bar {
       border-color: rgba(239, 68, 68, 0.7); color: #fecaca;
-      background: rgba(127, 29, 29, 0.88);
+      background: rgba(127, 29, 29, 0.90);
+    }
+    #tour-subtitles {
+      border-radius: 12px; white-space: normal; text-align: center; line-height: 1.35;
+      border-color: rgba(56, 189, 248, 0.75); color: #f8fafc; background: rgba(12, 18, 32, 0.94);
+      padding: 7px 14px; font-size: 12px; pointer-events: auto;
     }
     #arrest-bar-wrap {
       display: none; width: min(260px, 90%); padding: 5px 10px; border-radius: 10px;
-      background: rgba(15, 23, 42, 0.92); border: 1.5px solid #ef4444;
+      background: rgba(15, 23, 42, 0.94); border: 1.5px solid #ef4444;
       flex-direction: column; gap: 4px;
     }
     #arrest-bar-label { font-size: 10px; font-weight: 800; color: #fca5a5; text-align: center; }
     #arrest-bar-track { width: 100%; height: 6px; border-radius: 99px; background: rgba(255,255,255,0.14); overflow: hidden; }
     #arrest-bar-fill { width: 0%; height: 100%; background: linear-gradient(90deg, #f59e0b, #ef4444); transition: width 0.08s linear; }
-    #toast-box {
-      max-width: 100%; padding: 6px 12px; border-radius: 11px; font-size: 11px; font-weight: 600;
-      background: rgba(15, 23, 42, 0.94); border: 1px solid var(--primary);
-      color: var(--text); opacity: 0; transform: translateY(-8px);
-      transition: opacity 0.25s ease, transform 0.25s ease; text-align: center;
-    }
-    #toast-box.show { opacity: 1; transform: translateY(0); }
 
-    /* Optional FPS counter badge top-right below pause button */
+    /* FIFO Toast Stack (max 2 visible, never overlaps Salvato #160, #205) */
+    #toast-stack {
+      display: flex; flex-direction: column; align-items: center; gap: 4px;
+      max-width: min(100%, calc(100vw - 290px));
+    }
+    .toast-item {
+      padding: 6px 12px; border-radius: 11px; font-size: 11px; font-weight: 700;
+      background: rgba(15, 23, 42, 0.94); border: 1px solid var(--primary);
+      color: var(--text); text-align: center;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+    }
+
+    /* Incoming Interactive Phone Call Banner (#189) */
+    #incoming-call-banner {
+      display: none; pointer-events: auto;
+      padding: 8px 12px; border-radius: 14px; background: rgba(12, 24, 40, 0.96);
+      border: 1.5px solid #22c55e; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+      align-items: center; gap: 10px; max-width: min(440px, 85vw);
+    }
+    #incoming-call-banner.open { display: flex; }
+
+    /* Optional FPS counter badge top-right below pause & saved pill */
     #fps-badge {
-      position: absolute; top: max(74px, calc(env(safe-area-inset-top) + 64px)); right: max(12px, env(safe-area-inset-right));
+      position: absolute; top: max(92px, calc(env(safe-area-inset-top) + 84px)); right: max(14px, env(safe-area-inset-right));
       padding: 3px 8px; border-radius: 8px; font-family: ui-monospace, monospace;
       font-size: 11px; font-weight: 800; color: #4ade80;
-      background: rgba(11, 15, 23, 0.82); border: 1px solid rgba(148, 163, 184, 0.35);
+      background: rgba(11, 15, 23, 0.86); border: 1px solid rgba(148, 163, 184, 0.35);
       pointer-events: none; z-index: 25;
     }
     .hidden { display: none !important; }
     body.is-touch .kb-hint { display: none !important; }
 
-    /* Interactive NPC Dialogue Speech Card */
+    /* Interactive NPC AI Dialogue Speech Card + Compact Action Bar (#217) */
     #npc-dialogue-box {
-      position: absolute; bottom: 138px; left: 50%; transform: translateX(-50%) translateY(8px);
-      max-width: min(460px, 54vw); padding: 9px 14px; border-radius: 14px;
-      background: rgba(15, 23, 42, 0.94); border: 1.5px solid rgba(56, 189, 248, 0.65);
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
-      opacity: 0; pointer-events: none; transition: opacity 0.22s ease, transform 0.22s ease;
+      position: absolute; bottom: 136px; left: 50%; transform: translateX(-50%) translateY(8px);
+      width: min(490px, 64vw); padding: 9px 13px; border-radius: 14px;
+      background: rgba(13, 20, 36, 0.95); border: 1.5px solid rgba(56, 189, 248, 0.65);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+      opacity: 0; pointer-events: none; transition: opacity 0.2s ease, transform 0.2s ease;
     }
-    #npc-dialogue-box.show { opacity: 1; transform: translateX(-50%) translateY(0); }
-    .npc-speaker { font-size: 11px; font-weight: 800; color: var(--accent); margin-bottom: 2px; }
+    #npc-dialogue-box.show { opacity: 1; transform: translateX(-50%) translateY(0); pointer-events: auto; }
+    .npc-speaker { font-size: 11px; font-weight: 800; color: var(--accent); margin-bottom: 2px; display: flex; justify-content: space-between; align-items: center; }
     .npc-line { font-size: 12px; color: var(--text); line-height: 1.35; }
+    #npc-dialogue-actions {
+      display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px;
+    }
+    .npc-act-btn {
+      min-height: 34px; padding: 4px 9px; border-radius: 9px;
+      border: 1px solid rgba(148, 163, 184, 0.35); background: rgba(30, 41, 59, 0.92);
+      color: var(--text); font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .npc-act-btn.primary { border-color: var(--primary); color: var(--primary); }
+    .npc-act-btn.accent { border-color: var(--accent); color: var(--accent); }
+    .npc-act-btn.danger { border-color: var(--danger); color: #fca5a5; }
 
-    /* Dedicated Speedometer + Gear Telemetry Pill above right pedals (never overlaps SIRENA!) */
+    /* Dedicated Speedometer + Gear + Mode Telemetry Pill */
     #speedo {
       display: none; align-items: baseline; gap: 7px;
-      padding: 6px 14px; border-radius: 14px; background: rgba(11, 17, 32, 0.90);
+      padding: 6px 14px; border-radius: 14px; background: rgba(11, 17, 32, 0.92);
       border: 1.5px solid rgba(245, 158, 11, 0.72); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-variant-numeric: tabular-nums;
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.48); white-space: nowrap;
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45); white-space: nowrap;
       pointer-events: none;
     }
     .speedo-val { font-size: 20px; font-weight: 900; color: var(--text); letter-spacing: -0.5px; }
     .speedo-unit { font-size: 11px; font-weight: 700; color: var(--muted); }
     .speedo-gear {
       padding: 2px 7px; border-radius: 7px; background: rgba(245, 158, 11, 0.24);
-      border: 1px solid var(--primary); color: var(--primary); font-size: 13px; font-weight: 900;
+      border: 1px solid var(--primary); color: var(--primary); font-size: 12px; font-weight: 900;
     }
-
     .speedo-hp {
       padding: 2px 6px; border-radius: 7px; font-size: 11px; font-weight: 900;
       background: rgba(239, 68, 68, 0.24); border: 1px solid #ef4444; color: #fca5a5;
     }
 
-    /* Subtle Centered 7px Crosshair (visible ONLY on foot with weapon equipped) */
+    /* Subtle Centered 7px Crosshair (visible ONLY on foot with weapon equipped, never when menu open) */
     #crosshair {
       display: none; position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
       width: 7px; height: 7px; border-radius: 50%;
       background: rgba(248, 250, 252, 0.72);
       border: 1.5px solid rgba(15, 23, 42, 0.85);
-      box-shadow: 0 0 4px rgba(0, 0, 0, 0.7);
       pointer-events: none; z-index: 22;
     }
 
@@ -202,10 +262,10 @@
       display: none; position: absolute; bottom: 86px; left: 50%; transform: translateX(-50%);
       pointer-events: auto; cursor: pointer;
       padding: 8px 16px; border-radius: 14px;
-      background: rgba(15, 23, 42, 0.92); border: 1.5px solid var(--primary);
+      background: rgba(15, 23, 42, 0.94); border: 1.5px solid var(--primary);
       color: var(--text); font-size: 13px; font-weight: 700;
-      box-shadow: 0 6px 20px rgba(245, 158, 11, 0.28);
-      display: none; align-items: center; gap: 8px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+      align-items: center; gap: 8px;
     }
     .key-cap {
       display: inline-flex; align-items: center; justify-content: center;
@@ -219,41 +279,41 @@
       z-index: 15; pointer-events: auto; touch-action: none;
     }
 
-    /* Non-joystick tactile touch controls (D-Pad on foot / Pedals & Arrows in car) */
+    /* Non-joystick tactile touch controls (ZERO backdrop-filter for 120 FPS!) */
     #touch-controls {
       position: fixed; inset: 0; pointer-events: none; z-index: 25;
     }
     .touch-btn {
       pointer-events: auto; touch-action: none;
       display: flex; align-items: center; justify-content: center; flex-direction: column;
-      border-radius: 14px; border: 1.5px solid rgba(148, 163, 184, 0.4);
-      background: rgba(15, 23, 42, 0.72); color: var(--text);
-      font-weight: 800; font-size: 13px; backdrop-filter: blur(6px);
-      min-width: 50px; min-height: 50px;
-      transition: transform 0.08s ease, background 0.1s ease, border-color 0.1s ease;
+      border-radius: 14px; border: 1.5px solid rgba(148, 163, 184, 0.42);
+      background: rgba(12, 18, 28, 0.82); color: var(--text);
+      font-weight: 800; font-size: 13px;
+      min-width: 48px; min-height: 48px;
+      transition: transform 0.06s ease, background 0.08s ease, border-color 0.08s ease;
     }
     .touch-btn.active, .touch-btn:active {
       transform: scale(0.93); background: rgba(245, 158, 11, 0.38); border-color: var(--primary);
     }
     .touch-btn.is-active {
       background: rgba(245, 158, 11, 0.34); border-color: var(--primary); color: #fffbeb;
-      box-shadow: 0 0 14px rgba(245, 158, 11, 0.46);
     }
     .touch-btn.accent.is-active {
       background: rgba(56, 189, 248, 0.32); border-color: var(--accent); color: #e0f2fe;
-      box-shadow: 0 0 14px rgba(56, 189, 248, 0.5);
     }
     .touch-btn.danger.is-active {
       background: rgba(239, 68, 68, 0.38); border-color: var(--danger); color: #fef2f2;
-      box-shadow: 0 0 14px rgba(239, 68, 68, 0.52);
     }
-    .touch-btn.unowned { opacity: 0.42; }
+    /* Unowned weapon slot dashed border + lock indicator (#202) */
+    .touch-btn.unowned {
+      opacity: 0.48; border-style: dashed; border-color: rgba(148, 163, 184, 0.55);
+      color: var(--muted);
+    }
     .touch-btn.primary { border-color: rgba(245, 158, 11, 0.75); color: var(--primary); }
     .touch-btn.accent { border-color: rgba(56, 189, 248, 0.75); color: var(--accent); }
     .touch-btn.danger { border-color: rgba(239, 68, 68, 0.75); color: #fca5a5; }
     .touch-btn.success { border-color: rgba(34, 197, 94, 0.75); color: #86efac; }
 
-    /* Compact On-Foot Discrete 4-Way D-Pad (CORRI moved to right cluster beside SALTA!) */
     #dpad-foot {
       position: absolute; bottom: 16px; left: 16px;
       display: grid; grid-template-columns: 48px 48px 48px; grid-template-rows: 48px 48px 48px; gap: 4px;
@@ -264,14 +324,12 @@
     #dpad-foot .right { grid-column: 3; grid-row: 2; }
     #dpad-foot .down { grid-column: 2; grid-row: 3; }
 
-    /* In-Car & Aircraft Steering Arrows */
     #steer-car {
       display: none; position: absolute; bottom: 16px; left: 16px;
       gap: 12px; align-items: center;
     }
     #steer-car .touch-btn { width: 72px; height: 70px; font-size: 24px; }
 
-    /* Right Action Cluster */
     .right-cluster {
       position: absolute; bottom: 14px; right: 14px;
       display: flex; flex-direction: column; align-items: flex-end; gap: 7px;
@@ -284,19 +342,19 @@
     #aircraft-pedals .pitch-col { display: flex; flex-direction: column; gap: 6px; }
     #aircraft-pedals .pitch-btn { min-width: 64px; min-height: 48px; font-size: 11px; }
 
-    /* Graphics Settings Modal & Hospital Crash Fade Overlay */
+    /* Modals (ZERO backdrop-filter for 120 FPS!) */
     .modal-overlay {
-      position: fixed; inset: 0; background: rgba(5, 8, 15, 0.78); backdrop-filter: blur(6px);
+      position: fixed; inset: 0; background: rgba(5, 8, 15, 0.82);
       display: flex; align-items: center; justify-content: center; padding: 14px;
     }
     .hud-btn {
-      background: rgba(30, 41, 59, 0.9); color: var(--text); border: 1px solid var(--border);
+      background: rgba(30, 41, 59, 0.94); color: var(--text); border: 1px solid var(--border);
       border-radius: 10px; font-weight: 700; cursor: pointer;
     }
     .hud-btn.primary { background: var(--primary); color: #1b1200; border-color: var(--primary); }
     .gfx-chip {
-      flex: 1; min-height: 42px; border-radius: 10px; border: 1px solid var(--border);
-      background: rgba(30, 41, 59, 0.85); color: var(--muted); font-weight: 800; font-size: 12px; cursor: pointer;
+      flex: 1; min-height: 44px; border-radius: 10px; border: 1px solid var(--border);
+      background: rgba(30, 41, 59, 0.90); color: var(--muted); font-weight: 800; font-size: 12px; cursor: pointer;
     }
     .gfx-chip.active { background: var(--primary); color: #1b1200; border-color: var(--primary); }
     .gfx-row {
@@ -317,21 +375,21 @@
     #crash-fade-overlay.active { opacity: 1; pointer-events: auto; }
     #crash-fade-text {
       color: #f8fafc; font-size: 19px; font-weight: 800; letter-spacing: 0.4px;
-      text-align: center; padding: 0 24px; text-shadow: 0 2px 14px rgba(239, 68, 68, 0.5);
+      text-align: center; padding: 0 24px;
     }
 
     /* Smartphone Overlay */
     #phone-overlay {
       display: none; position: fixed; inset: 0; z-index: 60;
-      background: rgba(5, 8, 15, 0.65); backdrop-filter: blur(4px);
+      background: rgba(5, 8, 15, 0.78);
       align-items: center; justify-content: center; padding: 14px;
     }
     #phone-overlay.open { display: flex; }
     .phone-frame {
-      width: min(680px, 94vw); height: min(410px, 90vh);
+      width: min(700px, 95vw); height: min(430px, 90vh);
       background: #0f172a; border: 2px solid rgba(56, 189, 248, 0.55);
       border-radius: 22px; display: flex; flex-direction: column; overflow: hidden;
-      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.72);
     }
     .phone-header {
       display: flex; align-items: center; justify-content: space-between;
@@ -343,16 +401,16 @@
     }
     .phone-tab {
       border: 1px solid var(--border); background: transparent; color: var(--muted);
-      border-radius: 10px; padding: 7px 12px; font-size: 12px; font-weight: 700;
+      border-radius: 10px; padding: 7px 11px; font-size: 12px; font-weight: 700;
       cursor: pointer; white-space: nowrap; min-height: 36px;
     }
     .phone-tab.active { background: var(--primary); color: #1b1200; border-color: var(--primary); }
     .phone-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 
-    /* Generic Modal for Interiors, Jobs, Medical, School, Elevators */
+    /* Generic Modal */
     #modal-overlay {
       display: none; position: fixed; inset: 0; z-index: 70;
-      background: rgba(5, 8, 15, 0.74); backdrop-filter: blur(5px);
+      background: rgba(5, 8, 15, 0.82);
       align-items: center; justify-content: center; padding: 14px;
     }
     #modal-overlay.open { display: flex; }
@@ -360,7 +418,7 @@
       width: min(740px, 95vw); max-height: 90vh;
       background: var(--surface-solid); border: 1.5px solid rgba(245, 158, 11, 0.55);
       border-radius: 20px; display: flex; flex-direction: column; overflow: hidden;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
     }
     .modal-head {
       display: flex; align-items: center; justify-content: space-between;
@@ -374,18 +432,18 @@
     .close-btn {
       background: rgba(239, 68, 68, 0.16); color: #fca5a5;
       border: 1px solid rgba(239, 68, 68, 0.5); border-radius: 10px;
-      padding: 6px 12px; font-weight: 800; cursor: pointer; min-height: 38px;
+      padding: 6px 12px; font-weight: 800; cursor: pointer; min-height: 40px;
     }
     .ui-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
     .ui-card {
-      background: rgba(28, 39, 61, 0.72); border: 1px solid var(--border);
+      background: rgba(28, 39, 61, 0.78); border: 1px solid var(--border);
       border-radius: 14px; padding: 11px; display: flex; flex-direction: column; gap: 6px;
     }
     .ui-card h4 { margin: 0; font-size: 14px; color: var(--text); }
     .ui-card p { margin: 0; font-size: 12px; color: var(--muted); }
     .ui-btn {
       background: var(--primary); color: #1b1200; border: none; border-radius: 10px;
-      padding: 9px 12px; font-size: 12px; font-weight: 800; cursor: pointer; min-height: 40px;
+      padding: 9px 12px; font-size: 12px; font-weight: 800; cursor: pointer; min-height: 42px;
     }
     .ui-btn.secondary { background: rgba(56, 189, 248, 0.18); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.5); }
     .ui-btn.danger { background: rgba(239, 68, 68, 0.22); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.55); }
@@ -399,6 +457,10 @@
     .pill.green { background: rgba(34, 197, 94, 0.18); color: #86efac; }
     .pill.red { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
     .pill.cyan { background: rgba(56, 189, 248, 0.18); color: var(--accent); }
+    .swatch {
+      display: inline-block; width: 14px; height: 14px; border-radius: 50%;
+      border: 1.5px solid rgba(255,255,255,0.65); vertical-align: middle; margin-right: 6px;
+    }
     .ui-input, .ui-select {
       width: 100%; background: #0b1220; color: var(--text); border: 1px solid var(--border);
       border-radius: 10px; padding: 9px 10px; font-size: 13px;
@@ -406,42 +468,63 @@
     .ecg-canvas {
       width: 100%; height: 84px; background: #06130b; border: 1px solid #22c55e; border-radius: 10px;
     }
+    .elev-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 12px; background: rgba(28, 39, 61, 0.85);
+      border: 1px solid var(--border); cursor: pointer; min-height: 56px; text-align: left; width: 100%;
+    }
+    .elev-row.current { border-color: var(--primary); background: rgba(245, 158, 11, 0.14); }
+    .elev-title { font-size: 14px; font-weight: 800; color: var(--text); }
+    .elev-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
   </style>
 </head>
 <body>
   <div id="boot-screen">
     <div class="boot-title">NUOVA VITA: METROPOLI</div>
-    <div class="boot-sub">Inizializzazione motore Three.js PBR/Bloom, 3 città e salvataggio locale...</div>
+    <div class="boot-sub">Caricamento isola 3D, 3 città, mare e salvataggio locale...</div>
     <div class="boot-bar"><div class="boot-fill"></div></div>
   </div>
 
   <canvas id="game-canvas"></canvas>
+  <div id="damage-vignette"></div>
   <div id="camera-look-zone"></div>
+
+  <div id="cutscene-overlay">
+    <div class="cutscene-bar">
+      <div id="cutscene-caption">Scena</div>
+      <button id="btn-skip-cutscene" type="button">Salta ⏭</button>
+    </div>
+    <div class="cutscene-bar" style="justify-content:center;">
+      <span style="font-size:11px;color:#94a3b8;">Tocca Salta in qualsiasi momento</span>
+    </div>
+  </div>
 
   <div id="hud">
     <div class="hud-top-left">
       <div class="minimap-wrap">
         <canvas id="minimap-canvas" width="140" height="140"></canvas>
-        <div id="zone-badge">Metropoli Centro</div>
+        <div id="zone-badge">Metropoli</div>
       </div>
       <div class="status-stack">
         <div class="clock-row">
-          <span id="clock-text">Dom 01/01/2023 • 13:24</span>
+          <span id="clock-text">--/--/---- • 13:24</span>
           <span id="weather-badge" class="weather-pill">☀ SERENO</span>
         </div>
         <div class="bars-row">
           <div class="bar-box" title="Salute"><div id="hp-fill" class="bar-fill" style="width:100%"></div></div>
           <div class="bar-box" title="Armatura"><div id="armor-fill" class="bar-fill" style="width:50%"></div></div>
+          <div class="bar-box" title="Energia"><div id="energy-fill" class="bar-fill" style="width:100%"></div></div>
+          <div class="bar-box" id="oxygen-box" title="Ossigeno"><div id="oxygen-fill" class="bar-fill" style="width:100%"></div></div>
         </div>
         <div class="stats-row">
           <span id="cash-text" class="money-txt">€850</span>
           <span id="cash-delta"></span>
           <span id="bank-text" class="mono" style="font-size:11px;color:#38bdf8">Banca €2.500</span>
-          <span id="rep-text" class="rep-txt">REP 10</span>
+          <span id="rep-text" class="rep-txt rep-pos">REP 10</span>
         </div>
         <div class="wanted-row">
           <span id="wanted-stars">☆☆☆☆☆</span>
-          <span id="weapon-label">Pistola 48</span>
+          <span id="weapon-label">Pistola 12 / 36</span>
         </div>
       </div>
     </div>
@@ -450,18 +533,31 @@
       <div id="gps-banner"></div>
       <div id="mission-banner"></div>
       <div id="police-radio-bar"></div>
+      <div id="tour-subtitles"></div>
+      <div id="incoming-call-banner">
+        <div style="flex:1;min-width:0;">
+          <div id="call-caller" style="font-size:12px;font-weight:800;color:#4ade80;">Chiamata in arrivo</div>
+          <div id="call-topic" style="font-size:11px;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">...</div>
+        </div>
+        <button id="btn-call-accept" class="ui-btn success" style="min-height:36px;padding:4px 10px;">Rispondi</button>
+        <button id="btn-call-decline" class="ui-btn danger" style="min-height:36px;padding:4px 10px;">Rifiuta</button>
+      </div>
       <div id="arrest-bar-wrap">
         <div id="arrest-bar-label">FERMO DI POLIZIA...</div>
         <div id="arrest-bar-track"><div id="arrest-bar-fill"></div></div>
       </div>
-      <div id="toast-box"></div>
+      <div id="toast-stack"></div>
     </div>
 
     <div id="fps-badge" class="hidden">60 FPS</div>
     <div id="crosshair"></div>
     <div id="npc-dialogue-box">
-      <div class="npc-speaker" id="npc-speaker"></div>
+      <div class="npc-speaker">
+        <span id="npc-speaker"></span>
+        <span id="npc-mood-badge" class="pill cyan" style="font-size:10px;">Neutro</span>
+      </div>
       <div class="npc-line" id="npc-line"></div>
+      <div id="npc-dialogue-actions"></div>
     </div>
 
     <button id="interact-prompt" type="button">
@@ -472,7 +568,6 @@
 
   <!-- Non-Joystick Tactile Touch Controls -->
   <div id="touch-controls">
-    <!-- Compact On-Foot Discrete 4-Way D-Pad -->
     <div id="dpad-foot">
       <button class="touch-btn up" data-key="KeyW">▲</button>
       <button class="touch-btn left" data-key="KeyA">◄</button>
@@ -480,20 +575,18 @@
       <button class="touch-btn down" data-key="KeyS">▼</button>
     </div>
 
-    <!-- In-Car & Aircraft Steering Arrows -->
     <div id="steer-car">
       <button class="touch-btn accent" data-key="KeyA">◄</button>
       <button class="touch-btn accent" data-key="KeyD">►</button>
     </div>
 
-    <!-- Right Action Cluster -->
     <div class="right-cluster">
       <div id="speedo"><span class="speedo-val">0</span><span class="speedo-unit">km/h</span><span class="speedo-gear">M1</span></div>
       <div class="action-row">
         <button class="touch-btn mini-btn accent" id="btn-phone">📱 TEL</button>
         <button class="touch-btn mini-btn" data-weapon="0">1</button>
-        <button class="touch-btn mini-btn" data-weapon="1">2</button>
-        <button class="touch-btn mini-btn" data-weapon="2">3</button>
+        <button class="touch-btn mini-btn unowned" data-weapon="1">2 🔒</button>
+        <button class="touch-btn mini-btn unowned" data-weapon="2">3 🔒</button>
       </div>
       <div class="action-row" id="foot-actions">
         <button class="touch-btn mini-btn" id="btn-reload"><span class="kb-hint">[R] </span>↻</button>
@@ -503,6 +596,7 @@
         <button class="touch-btn wide-btn danger" id="btn-fire">SPARA</button>
       </div>
       <div class="action-row" id="car-pedals">
+        <button class="touch-btn mini-btn" id="btn-radio">📻 OFF</button>
         <button class="touch-btn mini-btn accent" id="btn-siren">SIRENA</button>
         <button class="touch-btn mini-btn primary" id="btn-car-exit">ESCI</button>
         <button class="touch-btn pedal danger" id="btn-drift" data-key="Space">DRIFT</button>
@@ -510,6 +604,7 @@
         <button class="touch-btn pedal success" data-key="KeyW">GAS</button>
       </div>
       <div class="action-row" id="aircraft-pedals">
+        <button class="touch-btn mini-btn" id="btn-air-radio">📻 OFF</button>
         <button class="touch-btn mini-btn primary" id="btn-jet-exit">ESCI</button>
         <div class="pitch-col">
           <button class="touch-btn pitch-btn accent" data-key="Climb">▲ SALI</button>
@@ -521,7 +616,7 @@
     </div>
   </div>
 
-  <!-- Hospital Emergency Fade Overlay (Jet High-Speed Crash) -->
+  <!-- Hospital Emergency Fade Overlay -->
   <div id="crash-fade-overlay">
     <div id="crash-fade-text">Ricovero d'urgenza • Ospedale Metropoli</div>
   </div>
@@ -532,7 +627,7 @@
       <div class="phone-header">
         <div>
           <strong style="color:#f59e0b">MetroPhone OS</strong>
-          <span id="phone-clock" class="mono" style="margin-left:10px;font-size:12px;color:#38bdf8">01/01/2023 13:24</span>
+          <span id="phone-clock" class="mono" style="margin-left:10px;font-size:12px;color:#38bdf8">--/--/---- 13:24</span>
         </div>
         <button class="close-btn" id="btn-close-phone">Chiudi<span class="kb-hint"> [TAB]</span></button>
       </div>

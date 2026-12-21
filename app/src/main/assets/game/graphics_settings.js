@@ -1,5 +1,5 @@
-// Live Graphics Settings, Presets (Bassa / Media / Alta), Auto-Quality Step-Down & FPS Counter
-// Default preset: 'medium' with autoQuality: true, persisted in localStorage ('nv_graphics_settings')
+// Live Graphics, Audio & Controls Settings, 120 FPS Presets (Bassa / Media / Alta), Auto-Quality & FPS Counter
+// Persisted in localStorage ('nv_graphics_settings')
 
 const STORAGE_KEY = 'nv_graphics_settings';
 
@@ -10,8 +10,8 @@ export const GRAPHICS_PRESETS = {
     bloomEnabled: false,
     shadowMode: 'off',       // 'off' | 'base' | 'high'
     viewDistance: 300,
-    maxTraffic: 8,
-    maxNpcs: 10,
+    maxTraffic: 10,
+    maxNpcs: 14,
     seaDetail: 'static'      // 'static' | 'waves' | 'foam'
   },
   medium: {
@@ -20,24 +20,35 @@ export const GRAPHICS_PRESETS = {
     bloomEnabled: true,
     shadowMode: 'base',
     viewDistance: 450,
-    maxTraffic: 16,
-    maxNpcs: 20,
+    maxTraffic: 18,
+    maxNpcs: 24,
     seaDetail: 'waves'
   },
   high: {
     preset: 'high',
-    pixelRatio: 1.5,
+    pixelRatio: 1.0,         // Crisp 1.0x default to hold 90–120 FPS on 120Hz displays (1.25x/1.5x selectable!)
     bloomEnabled: true,
-    shadowMode: 'high',
-    viewDistance: 650,
+    shadowMode: 'base',
+    viewDistance: 620,
     maxTraffic: 26,
     maxNpcs: 34,
     seaDetail: 'foam'
   }
 };
 
+export const CONTROL_DEFAULTS = {
+  showFps: false,
+  autoQuality: true,
+  volSfx: 0.85,
+  volAmbient: 0.70,
+  camSensitivity: 1.0,
+  invertFlightPitch: false,
+  hapticsEnabled: true,
+  ttsVoiceEnabled: true
+};
+
 export function loadGraphicsSettings() {
-  const defaults = { ...GRAPHICS_PRESETS.medium, showFps: false, autoQuality: true };
+  const defaults = { ...GRAPHICS_PRESETS.medium, ...CONTROL_DEFAULTS };
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaults;
@@ -63,7 +74,7 @@ export class GraphicsSettingsManager {
     this.fpsAccum = 0;
     this.currentFps = 60;
     this.lowFpsTimer = 0;
-    this.autoCooldown = 8.0; // Grace period right after boot before evaluating auto-downgrade
+    this.autoCooldown = 8.0;
     this.modalEl = null;
     this.fpsBadgeEl = null;
     this.isOpen = false;
@@ -74,21 +85,27 @@ export class GraphicsSettingsManager {
     if (!game) return;
     const s = this.settings;
 
-    // 1. Resolution / PixelRatio (clamped to device DPR)
+    // 1. Resolution / PixelRatio (clamped to device DPR, default 1.0x for smooth 120Hz)
     const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
     const targetPr = Math.min(dpr, Math.max(0.65, Number(s.pixelRatio) || 1.0));
+    const w = Math.max(2, window.innerWidth || 1280);
+    const h = Math.max(2, window.innerHeight || 720);
+
     if (game.renderer) {
       game.renderer.setPixelRatio(targetPr);
-      game.renderer.setSize(window.innerWidth, window.innerHeight, false);
+      game.renderer.setSize(w, h, false);
     }
     if (game.composer) {
       game.composer.setPixelRatio(targetPr);
-      game.composer.setSize(window.innerWidth, window.innerHeight);
+      game.composer.setSize(w, h);
     }
 
-    // 2. Bloom Post-Processing
+    // 2. Half-Resolution Bloom Pass (huge GPU savings for 120 FPS!)
     if (game.bloomPass) {
       game.bloomPass.enabled = Boolean(s.bloomEnabled);
+      if (typeof game.bloomPass.setSize === 'function') {
+        game.bloomPass.setSize(Math.max(2, Math.floor(w * 0.5)), Math.max(2, Math.floor(h * 0.5)));
+      }
     }
 
     // 3. Shadows ('off' | 'base' | 'high')
@@ -112,7 +129,7 @@ export class GraphicsSettingsManager {
       game.renderer.shadowMap.needsUpdate = true;
     }
 
-    // 4. Visual Horizon Distance (via atmospheric fog cap, keeping camera.far = 2600 so SkyDome/Sun/Stars never clip!)
+    // 4. Visual Horizon Distance (keep camera.far >= 2600 so SkyDome/Sun/Stars never clip!)
     const viewDist = Math.max(240, Math.min(750, Number(s.viewDistance) || 450));
     if (game.camera && game.camera.far < 2400) {
       game.camera.far = 2600;
@@ -124,19 +141,33 @@ export class GraphicsSettingsManager {
 
     // 5. Traffic Density & NPC Pedestrians
     if (game.vehicles && typeof game.vehicles.setMaxTraffic === 'function') {
-      game.vehicles.setMaxTraffic(s.maxTraffic || 16);
+      game.vehicles.setMaxTraffic(s.maxTraffic || 18);
     }
-    game.maxNpcs = Math.max(6, Math.min(40, Number(s.maxNpcs) || 20));
+    game.maxNpcs = Math.max(8, Math.min(44, Number(s.maxNpcs) || 24));
 
     // 6. Sea / Coast Detail ('static' | 'waves' | 'foam')
     if (game.world && game.world.coastAnim) {
       game.world.coastAnim.seaDetail = s.seaDetail || 'waves';
-      if (game.world.coastAnim.foamBand) {
-        game.world.coastAnim.foamBand.visible = s.seaDetail === 'foam';
+      if (game.world.coastAnim.foamMesh) {
+        game.world.coastAnim.foamMesh.visible = s.seaDetail === 'foam';
       }
     }
 
-    // 7. FPS Counter Badge
+    // 7. Audio Volumes (SFX vs Ambient) & Controls
+    if (game.sound && typeof game.sound.setVolumes === 'function') {
+      game.sound.setVolumes(
+        typeof s.volSfx === 'number' ? s.volSfx : 0.85,
+        typeof s.volAmbient === 'number' ? s.volAmbient : 0.70
+      );
+    }
+    if (game.ui) {
+      game.ui.camSensitivity = Math.max(0.5, Math.min(2.0, Number(s.camSensitivity) || 1.0));
+      game.ui.hapticsEnabled = s.hapticsEnabled !== false;
+    }
+    game.invertFlightPitch = Boolean(s.invertFlightPitch);
+    game.ttsVoiceEnabled = s.ttsVoiceEnabled !== false;
+
+    // 8. FPS Counter Badge
     if (!this.fpsBadgeEl) {
       this.fpsBadgeEl = document.getElementById('fps-badge');
     }
@@ -160,11 +191,10 @@ export class GraphicsSettingsManager {
       if (!this.fpsBadgeEl) this.fpsBadgeEl = document.getElementById('fps-badge');
       if (this.fpsBadgeEl && this.settings.showFps) {
         this.fpsBadgeEl.textContent = `${this.currentFps} FPS`;
-        this.fpsBadgeEl.style.color = this.currentFps < 25 ? '#f87171' : (this.currentFps < 40 ? '#facc15' : '#4ade80');
+        this.fpsBadgeEl.style.color = this.currentFps < 25 ? '#f87171' : (this.currentFps < 50 ? '#facc15' : '#4ade80');
       }
     }
 
-    // Automatic Quality Step-Down if average FPS stays below 25 for 3.0 continuous seconds
     if (!this.settings.autoQuality) {
       this.lowFpsTimer = 0;
       return;
@@ -231,15 +261,15 @@ export class GraphicsSettingsManager {
     const overlay = document.createElement('div');
     overlay.id = 'graphics-modal-overlay';
     overlay.className = 'modal-overlay hidden';
-    overlay.style.zIndex = '60';
+    overlay.style.zIndex = '65';
     overlay.innerHTML = `
-      <div class="modal-card" style="max-width:440px; width:92%; max-height:86vh; overflow-y:auto; padding:18px 20px;">
+      <div class="modal-card" style="max-width:460px; width:94%; max-height:88vh; overflow-y:auto; padding:18px 20px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-          <div style="font-size:16px; font-weight:800; color:#f8fafc;">Impostazioni Grafica</div>
-          <button id="gfx-close-x" class="hud-btn" style="min-height:36px; min-width:36px; padding:4px 10px;">✕</button>
+          <div style="font-size:16px; font-weight:800; color:#f8fafc;">Impostazioni Grafica, Audio e Comandi</div>
+          <button id="gfx-close-x" class="hud-btn" style="min-height:40px; min-width:40px; padding:4px 10px;">✕</button>
         </div>
 
-        <div style="font-size:11px; color:#94a3b8; font-weight:700; text-transform:uppercase; margin-bottom:6px;">Preset Rapido</div>
+        <div style="font-size:11px; color:#94a3b8; font-weight:700; text-transform:uppercase; margin-bottom:6px;">Preset Grafica (Target 120 FPS)</div>
         <div style="display:flex; gap:8px; margin-bottom:14px;">
           <button id="gfx-preset-low" class="gfx-chip" data-preset="low">Bassa</button>
           <button id="gfx-preset-medium" class="gfx-chip" data-preset="medium">Media</button>
@@ -249,9 +279,10 @@ export class GraphicsSettingsManager {
         <div class="gfx-row">
           <span>Risoluzione</span>
           <select id="gfx-pixelratio" class="gfx-select">
-            <option value="0.75">0.75x (Fluida)</option>
-            <option value="1">1.0x (Standard)</option>
-            <option value="1.5">1.5x (Nitida)</option>
+            <option value="0.75">0.75x (120 FPS Max)</option>
+            <option value="1">1.0x (Consigliata)</option>
+            <option value="1.25">1.25x (Nitida)</option>
+            <option value="1.5">1.5x (Ultra)</option>
           </select>
         </div>
 
@@ -275,13 +306,13 @@ export class GraphicsSettingsManager {
         </div>
 
         <div class="gfx-row">
-          <span>Densità traffico (<span id="gfx-traffic-val">16</span>)</span>
-          <input id="gfx-traffic" type="range" min="6" max="28" step="2" style="width:140px;" />
+          <span>Densità traffico (<span id="gfx-traffic-val">18</span>)</span>
+          <input id="gfx-traffic" type="range" min="8" max="28" step="2" style="width:140px;" />
         </div>
 
         <div class="gfx-row">
-          <span>Pedoni (<span id="gfx-npcs-val">20</span>)</span>
-          <input id="gfx-npcs" type="range" min="8" max="36" step="2" style="width:140px;" />
+          <span>Pedoni (<span id="gfx-npcs-val">24</span>)</span>
+          <input id="gfx-npcs" type="range" min="10" max="40" step="2" style="width:140px;" />
         </div>
 
         <div class="gfx-row">
@@ -291,6 +322,38 @@ export class GraphicsSettingsManager {
             <option value="waves">Onde morbide</option>
             <option value="foam">Onde + Schiuma</option>
           </select>
+        </div>
+
+        <div style="font-size:11px; color:#38bdf8; font-weight:700; text-transform:uppercase; margin:12px 0 4px;">Audio, Voce e Comandi</div>
+
+        <div class="gfx-row">
+          <span>Volume Effetti SFX (<span id="gfx-sfx-val">85</span>%)</span>
+          <input id="gfx-sfx" type="range" min="0" max="100" step="5" style="width:140px;" />
+        </div>
+
+        <div class="gfx-row">
+          <span>Volume Ambiente/Radio (<span id="gfx-amb-val">70</span>%)</span>
+          <input id="gfx-amb" type="range" min="0" max="100" step="5" style="width:140px;" />
+        </div>
+
+        <div class="gfx-row">
+          <span>Sensibilità camera (<span id="gfx-sens-val">1.0</span>x)</span>
+          <input id="gfx-sens" type="range" min="0.5" max="2.0" step="0.1" style="width:140px;" />
+        </div>
+
+        <div class="gfx-row">
+          <span>Inverti beccheggio volo</span>
+          <input id="gfx-invflight" type="checkbox" class="gfx-toggle" />
+        </div>
+
+        <div class="gfx-row">
+          <span>Voce italiana (Tour e NPC)</span>
+          <input id="gfx-tts" type="checkbox" class="gfx-toggle" />
+        </div>
+
+        <div class="gfx-row">
+          <span>Vibrazione aptica urti</span>
+          <input id="gfx-haptics" type="checkbox" class="gfx-toggle" />
         </div>
 
         <div class="gfx-row">
@@ -358,6 +421,33 @@ export class GraphicsSettingsManager {
       this.settings.preset = 'custom';
       applyUpdate();
     });
+    overlay.querySelector('#gfx-sfx').addEventListener('input', (e) => {
+      this.settings.volSfx = parseInt(e.target.value, 10) / 100;
+      applyUpdate();
+    });
+    overlay.querySelector('#gfx-amb').addEventListener('input', (e) => {
+      this.settings.volAmbient = parseInt(e.target.value, 10) / 100;
+      applyUpdate();
+    });
+    overlay.querySelector('#gfx-sens').addEventListener('input', (e) => {
+      this.settings.camSensitivity = parseFloat(e.target.value);
+      applyUpdate();
+    });
+    overlay.querySelector('#gfx-invflight').addEventListener('change', (e) => {
+      this.settings.invertFlightPitch = e.target.checked;
+      applyUpdate();
+    });
+    overlay.querySelector('#gfx-tts').addEventListener('change', (e) => {
+      this.settings.ttsVoiceEnabled = e.target.checked;
+      if (!e.target.checked && window.speechSynthesis) {
+        try { window.speechSynthesis.cancel(); } catch (_) {}
+      }
+      applyUpdate();
+    });
+    overlay.querySelector('#gfx-haptics').addEventListener('change', (e) => {
+      this.settings.hapticsEnabled = e.target.checked;
+      applyUpdate();
+    });
     overlay.querySelector('#gfx-showfps').addEventListener('change', (e) => {
       this.settings.showFps = e.target.checked;
       applyUpdate();
@@ -378,29 +468,30 @@ export class GraphicsSettingsManager {
       const btn = this.modalEl.querySelector(`#gfx-preset-${key}`);
       if (btn) btn.classList.toggle('active', s.preset === key);
     }
-    const pr = this.modalEl.querySelector('#gfx-pixelratio');
-    if (pr) pr.value = String(s.pixelRatio);
-    const bl = this.modalEl.querySelector('#gfx-bloom');
-    if (bl) bl.checked = Boolean(s.bloomEnabled);
-    const sh = this.modalEl.querySelector('#gfx-shadows');
-    if (sh) sh.value = s.shadowMode || 'base';
-    const dist = this.modalEl.querySelector('#gfx-dist');
-    const distVal = this.modalEl.querySelector('#gfx-dist-val');
-    if (dist) dist.value = String(s.viewDistance || 450);
-    if (distVal) distVal.textContent = String(s.viewDistance || 450);
-    const tr = this.modalEl.querySelector('#gfx-traffic');
-    const trVal = this.modalEl.querySelector('#gfx-traffic-val');
-    if (tr) tr.value = String(s.maxTraffic || 16);
-    if (trVal) trVal.textContent = String(s.maxTraffic || 16);
-    const np = this.modalEl.querySelector('#gfx-npcs');
-    const npVal = this.modalEl.querySelector('#gfx-npcs-val');
-    if (np) np.value = String(s.maxNpcs || 20);
-    if (npVal) npVal.textContent = String(s.maxNpcs || 20);
-    const sea = this.modalEl.querySelector('#gfx-sea');
-    if (sea) sea.value = s.seaDetail || 'waves';
-    const fps = this.modalEl.querySelector('#gfx-showfps');
-    if (fps) fps.checked = Boolean(s.showFps);
-    const aq = this.modalEl.querySelector('#gfx-autoq');
-    if (aq) aq.checked = Boolean(s.autoQuality);
+    const setVal = (id, val) => { const el = this.modalEl.querySelector(id); if (el) el.value = String(val); };
+    const setTxt = (id, val) => { const el = this.modalEl.querySelector(id); if (el) el.textContent = String(val); };
+    const setChk = (id, val) => { const el = this.modalEl.querySelector(id); if (el) el.checked = Boolean(val); };
+
+    setVal('#gfx-pixelratio', s.pixelRatio);
+    setChk('#gfx-bloom', s.bloomEnabled);
+    setVal('#gfx-shadows', s.shadowMode || 'base');
+    setVal('#gfx-dist', s.viewDistance || 450);
+    setTxt('#gfx-dist-val', s.viewDistance || 450);
+    setVal('#gfx-traffic', s.maxTraffic || 18);
+    setTxt('#gfx-traffic-val', s.maxTraffic || 18);
+    setVal('#gfx-npcs', s.maxNpcs || 24);
+    setTxt('#gfx-npcs-val', s.maxNpcs || 24);
+    setVal('#gfx-sea', s.seaDetail || 'waves');
+    setVal('#gfx-sfx', Math.round((s.volSfx ?? 0.85) * 100));
+    setTxt('#gfx-sfx-val', Math.round((s.volSfx ?? 0.85) * 100));
+    setVal('#gfx-amb', Math.round((s.volAmbient ?? 0.70) * 100));
+    setTxt('#gfx-amb-val', Math.round((s.volAmbient ?? 0.70) * 100));
+    setVal('#gfx-sens', (s.camSensitivity ?? 1.0).toFixed(1));
+    setTxt('#gfx-sens-val', (s.camSensitivity ?? 1.0).toFixed(1));
+    setChk('#gfx-invflight', s.invertFlightPitch);
+    setChk('#gfx-tts', s.ttsVoiceEnabled !== false);
+    setChk('#gfx-haptics', s.hapticsEnabled !== false);
+    setChk('#gfx-showfps', s.showFps);
+    setChk('#gfx-autoq', s.autoQuality);
   }
 }

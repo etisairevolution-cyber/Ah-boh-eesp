@@ -1,21 +1,29 @@
 import * as THREE from 'three';
 
-// Unified Mediterranean Island geometry constants shared by 3D terrain, foam, marina, lighthouse & 2D minimap
+// Unified Mediterranean Island geometry constants shared by 3D terrain, sea shader, Lido Valverde, marina, lighthouse & 2D minimap
 export const SEA_LEVEL = -1.6;
 export const ISLAND_CENTER_X = 240;
 export const ISLAND_CENTER_Z = -120;
 
-// Organic elliptical island coastline with scenic bays & headlands enclosing:
-// Metropoli (-340..340), Valverde (0, -880), Pietralta (940, 0), and Coastal Airport (-350..260, 440..635)
+// Authoritative Lido Valverde Beach & Nautical Dock coordinates (#102, #136-#138)
+export const LIDO_DOCK_POS = { x: -46, z: -1042 };
+export const LIDO_KIOSK_POS = { x: -16, z: -982 };
+
+// 4-Wave Gerstner-lite CPU water elevation matching the GPU sea shader verbatim (#197, #210)
+export function waterHeight(x, z, timeSec = 0) {
+  const w1 = Math.sin(x * 0.045 + z * 0.022 + timeSec * 1.45) * 0.12;
+  const w2 = Math.sin(-x * 0.031 + z * 0.052 + timeSec * 1.15) * 0.09;
+  const w3 = Math.sin(x * 0.075 - z * 0.068 + timeSec * 1.95) * 0.045;
+  const w4 = Math.cos(x * 0.024 + z * 0.041 - timeSec * 0.85) * 0.065;
+  return SEA_LEVEL + w1 + w2 + w3 + w4;
+}
+
+// Organic elliptical island coastline enclosing Metropoli, Valverde, Pietralta, and Coastal Airport
 export function getIslandCoastRadius(theta) {
-  // Elliptical base aligned with the 4 landmarks so South coast sits cleanly near z ~ 648..710
   const cosT = Math.cos(theta);
   const sinT = Math.sin(theta);
-  // Semi-axes: Rx = 990 (West to -750, East to +1230), Rz = 930 (North to -1050, South to +810)
-  // Slightly trim South-West bay right below Airport seawall (z ~ 645) while keeping headlands dramatic
   const baseR = 1.0 / Math.hypot(cosT / 990, sinT / 915);
   const organic = 42 * Math.sin(3 * theta) + 24 * Math.cos(5 * theta + 0.8);
-  // Gentle bay carve right south of the Coastal Airport (theta ~ 1.85 rad, x ~ -60, z ~ 648)
   const southAirportBay = Math.exp(-Math.pow((theta - 1.88) / 0.42, 2)) * 135;
   return baseR + organic - southAirportBay;
 }
@@ -29,7 +37,6 @@ export function getIslandSignedDistance(x, z) {
   return r - getIslandCoastRadius(theta);
 }
 
-// Pre-sampled coastline polygon in world coords for the rotating 2D minimap (#63)
 export function sampleIslandCoastPolygon(steps = 96) {
   const pts = [];
   for (let i = 0; i < steps; i++) {
@@ -43,14 +50,12 @@ export function sampleIslandCoastPolygon(steps = 96) {
   return pts;
 }
 
-// Procedural 512x512 tiled Mediterranean grass & earth texture (#60)
+// Procedural 512x512 tiled Mediterranean grass & earth texture
 export function makeNaturalGroundTexture() {
   const c = document.createElement('canvas');
   c.width = 512;
   c.height = 512;
   const ctx = c.getContext('2d');
-
-  // Neutral warm-green base so vertex colors modulate cleanly without darkening
   ctx.fillStyle = '#c8d2bc';
   ctx.fillRect(0, 0, 512, 512);
 
@@ -60,7 +65,6 @@ export function makeNaturalGroundTexture() {
     return (seed - 1) / 2147483646;
   };
 
-  // Soft organic soil & meadow patches
   for (let i = 0; i < 180; i++) {
     const x = rand() * 512;
     const y = rand() * 512;
@@ -75,8 +79,7 @@ export function makeNaturalGroundTexture() {
     ctx.fill();
   }
 
-  // Fine grass blades & pebbled soil grain
-  for (let i = 0; i < 9000; i++) {
+  for (let i = 0; i < 8000; i++) {
     const x = rand() * 512;
     const y = rand() * 512;
     const pick = rand();
@@ -93,7 +96,35 @@ export function makeNaturalGroundTexture() {
   return tex;
 }
 
-// Procedural alpha-tested beach reed tuft texture for coastal wind-swaying reeds
+// 1 shared procedural tileable wave/ripple map sampled twice with crossed UVs in the sea ShaderMaterial (#197)
+function makeSeaWaveTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(256, 256);
+  const d = img.data;
+  for (let y = 0; y < 256; y++) {
+    const ny = (y / 256) * Math.PI * 2;
+    for (let x = 0; x < 256; x++) {
+      const nx = (x / 256) * Math.PI * 2;
+      const v1 = Math.sin(nx * 2 + Math.cos(ny * 2)) * 0.5 + 0.5;
+      const v2 = Math.sin(nx * 5 - ny * 3) * 0.5 + 0.5;
+      const v3 = Math.cos(nx * 3 + ny * 6) * 0.5 + 0.5;
+      const val = Math.floor((v1 * 0.45 + v2 * 0.35 + v3 * 0.20) * 255);
+      const idx = (y * 256 + x) * 4;
+      d[idx] = val;
+      d[idx + 1] = Math.floor((v2 * 0.6 + v3 * 0.4) * 255);
+      d[idx + 2] = 255;
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
 function makeReedTexture() {
   const c = document.createElement('canvas');
   c.width = 128;
@@ -118,7 +149,6 @@ function makeReedTexture() {
     ctx.moveTo(x0, y0);
     ctx.quadraticCurveTo((x0 + x1) * 0.5, y0 - 44, x1, y1);
     ctx.stroke();
-    // Seed plume tip
     ctx.fillStyle = '#d6c89a';
     ctx.beginPath();
     ctx.ellipse(x1, y1, 3.5, 8, (x1 - x0) * 0.008, 0, Math.PI * 2);
@@ -129,115 +159,192 @@ function makeReedTexture() {
   return tex;
 }
 
-// Build surrounding 3D Mediterranean Ocean, Shoreline Foam Band, Marina Pier + Moored Boats, and Headland Lighthouse (#48, #62)
+// Build Realistic Depth-Shaded Mediterranean Ocean (#197), Boundary Buoys (#184), Marina Pier, Relocated Headland Lighthouse & Lido Valverde (#136-#138)
 export function buildMediterraneanSeaAndCoastFeatures(scene, getGroundHeightFn, registerBoxFn, registerCircleFn) {
   const anim = {
     oceanMesh: null,
+    seaUniforms: null,
     foamMesh: null,
     boats: [],
+    buoys: [],
     lighthouseBeam: null,
     reedUniforms: null,
-    seaDetail: 'waves' // 'static' | 'waves' | 'foam'
+    seaDetail: 'waves'
   };
 
-  // 1. Vast Mediterranean Sea surrounding the entire island (3800 x 3800)
+  // 1. Realistic 56x56 Mediterranean Sea ShaderMaterial (turquoise shallows -> deep blue, shore foam, sun glint, ZERO water under inland bridges!)
   const seaGeo = new THREE.PlaneGeometry(3800, 3800, 56, 56);
   seaGeo.rotateX(-Math.PI / 2);
   const seaPos = seaGeo.attributes.position;
-  const seaBaseY = new Float32Array(seaPos.count);
+  const aDepth = new Float32Array(seaPos.count);
+  const aCoastDist = new Float32Array(seaPos.count);
   for (let i = 0; i < seaPos.count; i++) {
-    seaBaseY[i] = 0;
+    const wx = seaPos.getX(i) + ISLAND_CENTER_X;
+    const wz = seaPos.getZ(i) + ISLAND_CENTER_Z;
+    const gY = getGroundHeightFn(wx, wz);
+    const cd = getIslandSignedDistance(wx, wz);
+    // Keep airport south beach open to sea too
+    const southBeach = (wz > 632 && wx > -365 && wx < 280) ? (wz - 635) : -999;
+    aCoastDist[i] = Math.max(cd, southBeach);
+    aDepth[i] = SEA_LEVEL - gY;
   }
-  const seaMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0b6fa4,
-    roughness: 0.16,
-    metalness: 0.24,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.14,
+  seaGeo.setAttribute('aDepth', new THREE.BufferAttribute(aDepth, 1));
+  seaGeo.setAttribute('aCoastDist', new THREE.BufferAttribute(aCoastDist, 1));
+
+  const waveTex = makeSeaWaveTexture();
+  const seaUniforms = {
+    uTime: { value: 0 },
+    uWaveAmp: { value: 1.0 },
+    uFoamAmt: { value: 0.85 },
+    uWaveTex: { value: waveTex },
+    uSunDir: { value: new THREE.Vector3(0.4, 0.7, 0.3).normalize() },
+    uDayFactor: { value: 1.0 },
+    uFogColor: { value: new THREE.Color(0x88b4dc) },
+    uFogDensity: { value: 0.00055 }
+  };
+  anim.seaUniforms = seaUniforms;
+
+  const seaMat = new THREE.ShaderMaterial({
+    uniforms: seaUniforms,
     transparent: true,
-    opacity: 0.91
+    depthWrite: false,
+    side: THREE.FrontSide,
+    vertexShader: `
+      attribute float aDepth;
+      attribute float aCoastDist;
+      uniform float uTime;
+      uniform float uWaveAmp;
+      varying float vDepth;
+      varying float vCoastDist;
+      varying vec3 vWorldPos;
+      varying float vWaveSlope;
+      void main() {
+        vDepth = aDepth;
+        vCoastDist = aCoastDist;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        float w1 = sin(wp.x * 0.045 + wp.z * 0.022 + uTime * 1.45) * 0.12;
+        float w2 = sin(-wp.x * 0.031 + wp.z * 0.052 + uTime * 1.15) * 0.09;
+        float w3 = sin(wp.x * 0.075 - wp.z * 0.068 + uTime * 1.95) * 0.045;
+        float w4 = cos(wp.x * 0.024 + wp.z * 0.041 - uTime * 0.85) * 0.065;
+        float shoreDamp = smoothstep(-0.3, 1.8, aDepth);
+        float disp = (w1 + w2 + w3 + w4) * uWaveAmp * shoreDamp;
+        wp.y += disp;
+        vWaveSlope = (w1 - w2 + w3) * 1.6;
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uFoamAmt;
+      uniform sampler2D uWaveTex;
+      uniform vec3 uSunDir;
+      uniform float uDayFactor;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      varying float vDepth;
+      varying float vCoastDist;
+      varying vec3 vWorldPos;
+      varying float vWaveSlope;
+      void main() {
+        // Strictly hide ocean under inland terrain & viaduct canyons!
+        if (vCoastDist < -22.0) discard;
+        if (vDepth < -0.45) discard;
+
+        vec2 uv1 = vWorldPos.xz * 0.018 + vec2(uTime * 0.03, uTime * 0.02);
+        vec2 uv2 = vWorldPos.xz * 0.025 + vec2(-uTime * 0.02, uTime * 0.03);
+        vec3 s1 = texture2D(uWaveTex, uv1).rgb;
+        vec3 s2 = texture2D(uWaveTex, uv2).rgb;
+        float ripple = (s1.r + s2.g) * 0.5;
+
+        // Shallow turquoise #2fa8bd -> deep blue #072f4a
+        float depthT = clamp(vDepth / 6.2, 0.0, 1.0);
+        vec3 shallowCol = vec3(0.184, 0.659, 0.741);
+        vec3 deepCol = vec3(0.027, 0.184, 0.290);
+        vec3 baseCol = mix(shallowCol, deepCol, pow(depthT, 0.68));
+        baseCol *= (0.42 + 0.58 * uDayFactor);
+        baseCol += vec3(0.04, 0.09, 0.11) * (ripple - 0.5) * (0.4 + 0.6 * uDayFactor);
+
+        // Animated shoreline foam where depth in 0.0..0.85
+        float foamBand = (1.0 - smoothstep(0.0, 0.92, max(0.0, vDepth))) * smoothstep(-0.32, 0.06, vDepth);
+        float foamPattern = smoothstep(0.38, 0.72, ripple + sin(uTime * 2.2 - vDepth * 6.0) * 0.18);
+        float foam = foamBand * (0.42 + 0.58 * foamPattern) * uFoamAmt;
+        vec3 foamCol = mix(vec3(0.55, 0.68, 0.78), vec3(0.92, 0.97, 1.0), uDayFactor);
+        vec3 col = mix(baseCol, foamCol, clamp(foam, 0.0, 0.88));
+
+        // Soft directional sun/moon reflection (Fresnel + specular)
+        vec3 viewDir = normalize(cameraPosition - vWorldPos);
+        vec3 norm = normalize(vec3((s1.r - s2.r) * 0.18 + vWaveSlope * 0.12, 1.0, (s1.g - s2.g) * 0.18));
+        vec3 halfV = normalize(normalize(uSunDir) + viewDir);
+        float spec = pow(max(dot(norm, halfV), 0.0), 64.0) * (0.28 + 0.48 * uDayFactor);
+        float fresnel = pow(1.0 - max(dot(norm, viewDir), 0.0), 3.2);
+        col += mix(vec3(0.70, 0.84, 1.0), vec3(1.0, 0.92, 0.76), uDayFactor) * spec;
+        col = mix(col, uFogColor * 0.92, fresnel * 0.26);
+
+        // Exponential distance fog integration
+        float camDist = length(cameraPosition - vWorldPos);
+        float fogF = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
+        col = mix(col, uFogColor, clamp(fogF, 0.0, 0.96));
+
+        float alpha = mix(0.72, 0.96, depthT);
+        alpha = max(alpha, foam * 0.9);
+        alpha *= smoothstep(-0.42, 0.05, vDepth);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `
   });
+
   const ocean = new THREE.Mesh(seaGeo, seaMat);
   ocean.position.set(ISLAND_CENTER_X, SEA_LEVEL, ISLAND_CENTER_Z);
-  ocean.receiveShadow = true;
+  ocean.renderOrder = 2;
   scene.add(ocean);
   anim.oceanMesh = ocean;
-  anim._seaBaseY = seaBaseY;
 
-  // 2. Animated Shoreline Foam Strip following exact island coastline (|terrainY - SEA_LEVEL| < 0.35)
-  const foamSegs = 128;
-  const foamVerts = [];
-  const foamUvs = [];
-  const foamIndices = [];
-  for (let i = 0; i <= foamSegs; i++) {
-    const theta = (i / foamSegs) * Math.PI * 2;
-    const coastR = getIslandCoastRadius(theta);
-    const cosT = Math.cos(theta);
-    const sinT = Math.sin(theta);
-    const innerR = coastR - 6;
-    const outerR = coastR + 18;
-    const ix = ISLAND_CENTER_X + cosT * innerR;
-    const iz = ISLAND_CENTER_Z + sinT * innerR;
-    const ox = ISLAND_CENTER_X + cosT * outerR;
-    const oz = ISLAND_CENTER_Z + sinT * outerR;
-    foamVerts.push(ix, SEA_LEVEL + 0.08, iz);
-    foamVerts.push(ox, SEA_LEVEL + 0.06, oz);
-    foamUvs.push(i / 6, 0, i / 6, 1);
-    if (i < foamSegs) {
-      const b = i * 2;
-      foamIndices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
-    }
+  // 2. Visible Outer Sea Boundary Buoys at coastR(theta) + 215 (#184)
+  const buoyCount = 32;
+  const buoyBaseGeo = new THREE.CylinderGeometry(0.95, 1.25, 1.1, 10);
+  const buoyTopGeo = new THREE.ConeGeometry(0.75, 1.5, 10);
+  const buoyRedMat = new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.45 });
+  const buoyWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
+  const buoyBases = new THREE.InstancedMesh(buoyBaseGeo, buoyRedMat, buoyCount);
+  const buoyTops = new THREE.InstancedMesh(buoyTopGeo, buoyWhiteMat, buoyCount);
+  const bDummy = new THREE.Object3D();
+  for (let i = 0; i < buoyCount; i++) {
+    const theta = (i / buoyCount) * Math.PI * 2;
+    const r = getIslandCoastRadius(theta) + 212;
+    const bx = ISLAND_CENTER_X + Math.cos(theta) * r;
+    const bz = ISLAND_CENTER_Z + Math.sin(theta) * r;
+    bDummy.position.set(bx, SEA_LEVEL + 0.35, bz);
+    bDummy.rotation.set(0, theta, 0);
+    bDummy.scale.set(1, 1, 1);
+    bDummy.updateMatrix();
+    buoyBases.setMatrixAt(i, bDummy.matrix);
+    bDummy.position.set(bx, SEA_LEVEL + 1.45, bz);
+    bDummy.updateMatrix();
+    buoyTops.setMatrixAt(i, bDummy.matrix);
+    anim.buoys.push({ x: bx, z: bz });
   }
-  const foamGeo = new THREE.BufferGeometry();
-  foamGeo.setAttribute('position', new THREE.Float32BufferAttribute(foamVerts, 3));
-  foamGeo.setAttribute('uv', new THREE.Float32BufferAttribute(foamUvs, 2));
-  foamGeo.setIndex(foamIndices);
+  buoyBases.instanceMatrix.needsUpdate = true;
+  buoyTops.instanceMatrix.needsUpdate = true;
+  buoyBases.frustumCulled = true;
+  buoyTops.frustumCulled = true;
+  buoyBases.computeBoundingSphere();
+  buoyTops.computeBoundingSphere();
+  scene.add(buoyBases, buoyTops);
 
-  const foamCanvas = document.createElement('canvas');
-  foamCanvas.width = 128;
-  foamCanvas.height = 128;
-  const fctx = foamCanvas.getContext('2d');
-  const fg = fctx.createLinearGradient(0, 0, 0, 128);
-  fg.addColorStop(0, 'rgba(235, 248, 255, 0.0)');
-  fg.addColorStop(0.28, 'rgba(240, 250, 255, 0.68)');
-  fg.addColorStop(0.55, 'rgba(215, 240, 255, 0.38)');
-  fg.addColorStop(1, 'rgba(180, 228, 250, 0.0)');
-  fctx.fillStyle = fg;
-  fctx.fillRect(0, 0, 128, 128);
-  for (let k = 0; k < 220; k++) {
-    fctx.fillStyle = 'rgba(255,255,255,0.45)';
-    fctx.beginPath();
-    fctx.arc(Math.random() * 128, 22 + Math.random() * 58, 1.5 + Math.random() * 4, 0, Math.PI * 2);
-    fctx.fill();
-  }
-  const foamTex = new THREE.CanvasTexture(foamCanvas);
-  foamTex.wrapS = THREE.RepeatWrapping;
-  foamTex.wrapT = THREE.ClampToEdgeWrapping;
-  const foamMat = new THREE.MeshBasicMaterial({
-    map: foamTex,
-    transparent: true,
-    opacity: 0.72,
-    depthWrite: false,
-    side: THREE.DoubleSide
-  });
-  const foamMesh = new THREE.Mesh(foamGeo, foamMat);
-  scene.add(foamMesh);
-  anim.foamMesh = foamMesh;
-  anim._foamTex = foamTex;
-
-  // 3. Coastal Marina Pier + 5 Moored Bobbing Boats on the South-East Bay (x ~ 355, z ~ 640..720)
+  // 3. Coastal Marina Pier + 5 Moored Bobbing Boats on South-East Bay (x ~ 355, z ~ 636..714)
   const pierX = 355;
   const pierStartZ = 636;
   const pierLen = 78;
   const woodMat = new THREE.MeshStandardMaterial({ color: 0x8a6443, roughness: 0.86, metalness: 0.05 });
+  const lightWoodMat = new THREE.MeshStandardMaterial({ color: 0xc8a97e, roughness: 0.84, metalness: 0.02 });
   const pilingMat = new THREE.MeshStandardMaterial({ color: 0x4b3828, roughness: 0.92 });
+
   const pierDeck = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.45, pierLen), woodMat);
   pierDeck.position.set(pierX, 0.45, pierStartZ + pierLen * 0.5);
   pierDeck.receiveShadow = true;
-  pierDeck.castShadow = true;
   scene.add(pierDeck);
 
-  // Cross finger piers & wooden pilings
   for (let pz = pierStartZ + 8; pz <= pierStartZ + pierLen; pz += 14) {
     for (const sx of [-3.8, 3.8]) {
       const piling = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 5.2, 8), pilingMat);
@@ -252,7 +359,6 @@ export function buildMediterraneanSeaAndCoastFeatures(scene, getGroundHeightFn, 
   }
   registerBoxFn(pierX - 4.4, pierX + 4.4, pierStartZ + pierLen - 1.5, pierStartZ + pierLen + 0.8, 'guardrail');
 
-  // 5 Moored Mediterranean Yachts / Boats gently bobbing next to the marina pier
   const boatColors = [0xf8fafc, 0x0284c7, 0xdc2626, 0xf59e0b, 0x10b981];
   const boatSpots = [
     { x: pierX - 9.5, z: pierStartZ + 28, rotY: 0.12 },
@@ -261,8 +367,8 @@ export function buildMediterraneanSeaAndCoastFeatures(scene, getGroundHeightFn, 
     { x: pierX + 16.5, z: pierStartZ + 64, rotY: Math.PI - 0.1 },
     { x: pierX + 4.5, z: pierStartZ + 84, rotY: Math.PI * 0.52 }
   ];
-  const hullWhite = new THREE.MeshPhysicalMaterial({ color: 0xf8fafc, roughness: 0.25, clearcoat: 0.8 });
-  const cabinGlass = new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.1, clearcoat: 1.0 });
+  const hullWhite = new THREE.MeshPhysicalMaterial({ color: 0xf8fafc, roughness: 0.25, clearcoat: 0.7 });
+  const cabinGlass = new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.1, clearcoat: 0.9 });
 
   boatSpots.forEach((bs, idx) => {
     const bg = new THREE.Group();
@@ -292,20 +398,20 @@ export function buildMediterraneanSeaAndCoastFeatures(scene, getGroundHeightFn, 
     anim.boats.push({ mesh: bg, baseY: SEA_LEVEL + 0.22, phase: idx * 1.35, rotY: bs.rotY });
   });
 
-  // 4. Coastal Lighthouse on South-West Headland (x ~ -440, z ~ 615)
-  const lhX = -440;
-  const lhZ = 615;
+  // 4. Relocated Coastal Lighthouse on South-East Rocky Headland (completely clear of runway axis z = 598!)
+  const lhX = 635;
+  const lhZ = 525;
   const lhGround = Math.max(0.2, getGroundHeightFn(lhX, lhZ));
   const lhGrp = new THREE.Group();
   const lhWhite = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.72 });
   const lhRed = new THREE.MeshStandardMaterial({ color: 0xc82333, roughness: 0.65 });
-  const lhBase = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 5.2, 6, 16), lhWhite);
+  const lhBase = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 5.2, 6, 14), lhWhite);
   lhBase.position.y = 3;
-  const lhMid1 = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 4.4, 7, 16), lhRed);
+  const lhMid1 = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 4.4, 7, 14), lhRed);
   lhMid1.position.y = 9.5;
-  const lhMid2 = new THREE.Mesh(new THREE.CylinderGeometry(2.9, 3.6, 7, 16), lhWhite);
+  const lhMid2 = new THREE.Mesh(new THREE.CylinderGeometry(2.9, 3.6, 7, 14), lhWhite);
   lhMid2.position.y = 16.5;
-  const lhMid3 = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.9, 5, 16), lhRed);
+  const lhMid3 = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.9, 5, 14), lhRed);
   lhMid3.position.y = 22.5;
   const lhLantern = new THREE.Mesh(
     new THREE.CylinderGeometry(2.2, 2.2, 3.2, 12),
@@ -315,10 +421,9 @@ export function buildMediterraneanSeaAndCoastFeatures(scene, getGroundHeightFn, 
   const lhCap = new THREE.Mesh(new THREE.ConeGeometry(2.7, 2.8, 12), lhRed);
   lhCap.position.y = 29.6;
 
-  // Rotating subtle lighthouse light beam cone
   const beamGrp = new THREE.Group();
   beamGrp.position.y = 26.6;
-  const beamGeo = new THREE.ConeGeometry(6.5, 52, 14, 1, true);
+  const beamGeo = new THREE.ConeGeometry(6.5, 52, 12, 1, true);
   beamGeo.rotateZ(-Math.PI / 2);
   beamGeo.translate(26, 0, 0);
   const beamMat = new THREE.MeshBasicMaterial({
@@ -336,15 +441,157 @@ export function buildMediterraneanSeaAndCoastFeatures(scene, getGroundHeightFn, 
   scene.add(lhGrp);
   registerCircleFn(lhX, lhZ, 5.2, 'building');
 
+  // 5. LIDO VALVERDE — North Coastal Beach Club with Boardwalk (#138), Varied Umbrellas (#136), Lifeguard Tower (#137), Kiosk & Nautical Pier (#102)
+  // Wooden plank boardwalk (width: 2.0) connecting Valverde plaza (0, -945) to the first umbrella row (-36, -992)
+  const bwSteps = 16;
+  const bwX0 = 0, bwZ0 = -944, bwX1 = -38, bwZ1 = -996;
+  const bwAngle = Math.atan2(bwX1 - bwX0, bwZ1 - bwZ0);
+  const bwSegGeo = new THREE.BoxGeometry(2.0, 0.12, 3.6);
+  for (let i = 0; i < bwSteps; i++) {
+    const t = (i + 0.5) / bwSteps;
+    const bx = THREE.MathUtils.lerp(bwX0, bwX1, t);
+    const bz = THREE.MathUtils.lerp(bwZ0, bwZ1, t);
+    const by = getGroundHeightFn(bx, bz);
+    const plank = new THREE.Mesh(bwSegGeo, lightWoodMat);
+    plank.position.set(bx, Math.max(SEA_LEVEL + 0.25, by + 0.08), bz);
+    plank.rotation.y = bwAngle;
+    plank.receiveShadow = true;
+    scene.add(plank);
+  }
+
+  // Beach umbrellas with random slight rotation (±0.22 rad) & alternating palettes (white/cyan & white/coral) (#136)
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.4, roughness: 0.5 });
+  const umbCyan = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.72, side: THREE.DoubleSide });
+  const umbCoral = new THREE.MeshStandardMaterial({ color: 0xfb7185, roughness: 0.72, side: THREE.DoubleSide });
+  const umbWhite = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.78, side: THREE.DoubleSide });
+  const bedMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.75 });
+
+  let uSeed = 771;
+  const uRand = () => { uSeed = (uSeed * 16807) % 2147483647; return (uSeed - 1) / 2147483646; };
+
+  for (let row = 0; row < 2; row++) {
+    for (let col = 0; col < 6; col++) {
+      const ux = -90 + col * 14 + (row % 2) * 3;
+      const uz = -996 - row * 11;
+      const uy = getGroundHeightFn(ux, uz);
+      if (uy < SEA_LEVEL + 0.1) continue;
+
+      const uGrp = new THREE.Group();
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.5, 6), poleMat);
+      pole.position.y = 1.25;
+      const paletteMat = (row + col) % 2 === 0 ? umbCyan : umbCoral;
+      const canopyA = new THREE.Mesh(new THREE.ConeGeometry(1.75, 0.65, 8, 1, true), paletteMat);
+      canopyA.position.y = 2.42;
+      const canopyTrim = new THREE.Mesh(new THREE.ConeGeometry(1.78, 0.28, 4, 1, true), umbWhite);
+      canopyTrim.position.y = 2.55;
+      canopyTrim.rotation.y = Math.PI / 4;
+      uGrp.add(pole, canopyA, canopyTrim);
+
+      // Pair of beach sunbeds next to each umbrella
+      for (const sx of [-1.25, 1.25]) {
+        const bed = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.24, 1.9), bedMat);
+        bed.position.set(sx, 0.16, 0.3);
+        const back = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.45, 0.14), paletteMat);
+        back.position.set(sx, 0.42, -0.55);
+        back.rotation.x = -0.35;
+        uGrp.add(bed, back);
+      }
+
+      uGrp.position.set(ux, uy, uz);
+      uGrp.rotation.y = (uRand() - 0.5) * 0.44; // ±0.22 rad natural variation!
+      uGrp.rotation.z = (uRand() - 0.5) * 0.08;
+      scene.add(uGrp);
+      registerCircleFn(ux, uz, 0.4, 'prop');
+    }
+  }
+
+  // Lifeguard Tower with front ladder rungs & orange lifebuoy ring hung on parapet (#137)
+  const lgX = -82, lgZ = -1004;
+  const lgY = Math.max(SEA_LEVEL + 0.2, getGroundHeightFn(lgX, lgZ));
+  const lgGrp = new THREE.Group();
+  const lgPaint = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.75 });
+  const lgRed = new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.55 });
+  const buoyOrange = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.45 });
+  for (const [px, pz] of [[-1.3, -1.3], [1.3, -1.3], [-1.3, 1.3], [1.3, 1.3]]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.8, 0.18), woodMat);
+    leg.position.set(px, 1.4, pz);
+    lgGrp.add(leg);
+  }
+  const lgDeck = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.22, 3.4), lightWoodMat);
+  lgDeck.position.y = 2.8;
+  const lgCabin = new THREE.Mesh(new THREE.BoxGeometry(2.5, 2.2, 2.4), lgPaint);
+  lgCabin.position.set(0, 3.9, 0.2);
+  const lgRoof = new THREE.Mesh(new THREE.ConeGeometry(2.3, 0.9, 4), lgRed);
+  lgRoof.rotation.y = Math.PI / 4;
+  lgRoof.position.set(0, 5.45, 0.2);
+  const lgRail = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.12, 0.12), lgPaint);
+  lgRail.position.set(0, 3.7, -1.55);
+  // Front ladder rails + 6 rungs
+  for (const lx of [-0.42, 0.42]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 3.1, 0.08), woodMat);
+    rail.position.set(lx, 1.45, -1.75);
+    rail.rotation.x = 0.22;
+    lgGrp.add(rail);
+  }
+  for (let r = 0; r < 6; r++) {
+    const rung = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.07, 0.07), woodMat);
+    rung.position.set(0, 0.42 + r * 0.44, -1.95 + r * 0.09);
+    lgGrp.add(rung);
+  }
+  // Orange Lifebuoy Ring hanging on the parapet
+  const lifebuoy = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.11, 8, 16), buoyOrange);
+  lifebuoy.position.set(1.1, 3.35, -1.62);
+  lgGrp.add(lgDeck, lgCabin, lgRoof, lgRail, lifebuoy);
+  lgGrp.position.set(lgX, lgY, lgZ);
+  scene.add(lgGrp);
+  registerBoxFn(lgX - 1.8, lgX + 1.8, lgZ - 1.8, lgZ + 1.8, 'prop');
+
+  // Lido Valverde Beach Kiosk (Coffee & Energy)
+  const kx = LIDO_KIOSK_POS.x, kz = LIDO_KIOSK_POS.z;
+  const ky = Math.max(SEA_LEVEL + 0.3, getGroundHeightFn(kx, kz));
+  const kioskGrp = new THREE.Group();
+  const kBase = new THREE.Mesh(new THREE.BoxGeometry(4.8, 1.2, 3.2), lightWoodMat);
+  kBase.position.y = 0.6;
+  const kRoof = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.28, 4.0), umbCyan);
+  kRoof.position.y = 2.85;
+  for (const [px, pz] of [[-2.1, -1.3], [2.1, -1.3], [-2.1, 1.3], [2.1, 1.3]]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.8, 0.16), woodMat);
+    post.position.set(px, 1.4, pz);
+    kioskGrp.add(post);
+  }
+  kioskGrp.add(kBase, kRoof);
+  kioskGrp.position.set(kx, ky, kz);
+  scene.add(kioskGrp);
+  registerBoxFn(kx - 2.6, kx + 2.6, kz - 1.8, kz + 1.8, 'prop');
+
+  // Lido Valverde Nautical Pier extending into sea for assisted boat berthing (#102)
+  const lidoPierDeck = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.38, 42), woodMat);
+  lidoPierDeck.position.set(LIDO_DOCK_POS.x, SEA_LEVEL + 1.45, LIDO_DOCK_POS.z + 14);
+  lidoPierDeck.receiveShadow = true;
+  scene.add(lidoPierDeck);
+  for (let pz = LIDO_DOCK_POS.z - 4; pz <= LIDO_DOCK_POS.z + 32; pz += 9) {
+    for (const sx of [-2.0, 2.0]) {
+      const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 4.8, 8), pilingMat);
+      pil.position.set(LIDO_DOCK_POS.x + sx, SEA_LEVEL - 0.6, pz);
+      scene.add(pil);
+    }
+  }
+  // Yellow mooring cleat bollard at end of dock
+  const bollard = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.22, 0.26, 0.55, 8),
+    new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45 })
+  );
+  bollard.position.set(LIDO_DOCK_POS.x, SEA_LEVEL + 1.85, LIDO_DOCK_POS.z - 5);
+  scene.add(bollard);
+
   return anim;
 }
 
-// Build instanced Mediterranean flora: 3 tree species in natural groves, bushes, rocks, coastal palms, tamarisks & beach reeds (#61, #72, #73, #74, #75 + Coastal Flora)
+// Build instanced Mediterranean flora with frustumCulled = true & bounding spheres (#213)
 export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBridgeElevFn, registerCircleFn, parkBlocks) {
   const dummy = new THREE.Object3D();
   const colorTmp = new THREE.Color();
 
-  // Deterministic PRNG so flora layout is consistently rich and never spawns in roads
   let seed = 90210;
   const rand = () => {
     seed = (seed * 16807) % 2147483647;
@@ -353,18 +600,15 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
 
   const isRoadOrProtected = (x, z, extraMargin = 0) => {
     if (getBridgeElevFn(x, z) !== null) return true;
-    // Airport footprint
     if (x >= -345 - extraMargin && x <= 255 + extraMargin && z >= 435 - extraMargin && z <= 638 + extraMargin) return true;
-    // Coastal highway to airport
     if (Math.abs(x + 66) < 16 + extraMargin && z >= 325 && z <= 465) return true;
-    // Viaduct approaches
-    if (Math.abs(z) < 20 + extraMargin && x >= 320 && x <= 855) return true;
-    if (Math.abs(x) < 20 + extraMargin && z <= -320 && z >= -805) return true;
-    // Valverde & Pietralta centers
-    if (Math.abs(x) <= 136 && Math.abs(z + 880) <= 136) return true;
-    if (Math.abs(x - 940) <= 136 && Math.abs(z) <= 136) return true;
-    // Metropoli road grid (only allow inside dedicated parks, handled separately)
-    if (Math.abs(x) <= 346 && Math.abs(z) <= 346) return true;
+    if (Math.abs(z) < 22 + extraMargin && x >= 320 && x <= 855) return true;
+    if (Math.abs(x) < 22 + extraMargin && z <= -320 && z >= -805) return true;
+    if (Math.abs(x) <= 142 && Math.abs(z + 880) <= 142) return true;
+    // Keep Lido Valverde beach clear of random trees
+    if (x >= -120 && x <= 25 && z <= -940 && z >= -1065) return true;
+    if (Math.abs(x - 940) <= 142 && Math.abs(z) <= 142) return true;
+    if (Math.abs(x) <= 348 && Math.abs(z) <= 348) return true;
     return false;
   };
 
@@ -375,15 +619,14 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
     return Math.hypot(dx, dz);
   };
 
-  const pines = [];     // Pino marittimo a ombrello
-  const oaks = [];      // Leccio / latifoglia a chioma arrotondata
-  const cypresses = []; // Cipresso slanciato
-  const bushes = [];    // Sottobosco + siepi + tamerici
-  const rocks = [];     // Massi rocciosi su pendii
-  const palms = [];     // Palme costiere a tronco curvo
-  const reeds = [];     // Canne / erbe di spiaggia
+  const pines = [];
+  const oaks = [];
+  const cypresses = [];
+  const bushes = [];
+  const rocks = [];
+  const palms = [];
+  const reeds = [];
 
-  // --- A. 16 Natural Mediterranean Groves + Suburban Edge Transition (#61, #72, #75) ---
   const groveCenters = [
     [-465, -240, 88, 'pine'], [-490, 140, 84, 'oak'], [-380, -520, 92, 'cypress'],
     [-210, -540, 72, 'pine'], [210, -540, 74, 'oak'], [420, -420, 95, 'pine'],
@@ -394,7 +637,7 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
   ];
 
   for (const [gx, gz, rad, dom] of groveCenters) {
-    const count = 24 + Math.floor(rand() * 14);
+    const count = 20 + Math.floor(rand() * 12);
     for (let k = 0; k < count; k++) {
       const a = rand() * Math.PI * 2;
       const dist = Math.sqrt(rand()) * rad;
@@ -415,8 +658,7 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
       else cypresses.push(rec);
       registerCircleFn(x, z, 0.72 * s, 'tree');
 
-      // Underbrush bushes around tree base
-      if (rand() < 0.55) {
+      if (rand() < 0.5) {
         const ba = rand() * Math.PI * 2;
         const bx = x + Math.cos(ba) * (2.2 + rand() * 3.0);
         const bz = z + Math.sin(ba) * (2.2 + rand() * 3.0);
@@ -428,8 +670,7 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
     }
   }
 
-  // Suburban edge transition buffer (10–45m outside Metropoli perimeter #75)
-  for (let i = 0; i < 110; i++) {
+  for (let i = 0; i < 96; i++) {
     const side = i % 4;
     let x = 0, z = 0;
     const offset = 14 + rand() * 34;
@@ -454,8 +695,7 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
     }
   }
 
-  // Rocky outcrops on hill slopes > 0.18 (#72)
-  for (let i = 0; i < 320; i++) {
+  for (let i = 0; i < 260; i++) {
     const a = rand() * Math.PI * 2;
     const maxR = getIslandCoastRadius(a) - 18;
     const r = 360 + rand() * Math.max(80, maxR - 360);
@@ -472,16 +712,13 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
     }
   }
 
-  // --- B. Coastal Mediterranean Flora: Curved Palms, Tamarisks & Wind-Swaying Beach Reeds ---
-  for (let i = 0; i < 150; i++) {
-    const theta = (i / 150) * Math.PI * 2 + (rand() - 0.5) * 0.03;
+  for (let i = 0; i < 140; i++) {
+    const theta = (i / 140) * Math.PI * 2 + (rand() - 0.5) * 0.03;
     const coastR = getIslandCoastRadius(theta);
-    // Keep Marina pier & Airport runway corridor clean
     const testX = ISLAND_CENTER_X + Math.cos(theta) * (coastR - 14);
     const testZ = ISLAND_CENTER_Z + Math.sin(theta) * (coastR - 14);
     if (Math.abs(testX - 355) < 26 && testZ > 600) continue;
     if (testX > -325 && testX < 235 && testZ > 450 && testZ < 642) {
-      // Along airport beachfront seawall promenade (south of seawall, z ~ 646)
       if (i % 2 === 0 && Math.abs(testX + 66) > 22) {
         palms.push({ x: testX, y: -0.35, z: 646, s: 0.92 + rand() * 0.3, yaw: rand() * 6.28, bend: 0.12 + rand() * 0.14 });
         registerCircleFn(testX, 646, 0.55, 'tree');
@@ -489,7 +726,6 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
       continue;
     }
 
-    // Coastal curved palm on sandy margin (10..26m inland)
     const palmR = coastR - (12 + rand() * 18);
     const px = ISLAND_CENTER_X + Math.cos(theta) * palmR;
     const pz = ISLAND_CENTER_Z + Math.sin(theta) * palmR;
@@ -499,12 +735,10 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
         palms.push({ x: px, y: py - 0.25, z: pz, s: 0.85 + rand() * 0.42, yaw: rand() * 6.28, bend: 0.1 + rand() * 0.2 });
         registerCircleFn(px, pz, 0.55, 'tree');
       } else {
-        // Tamarisk / Mediterranean coastal scrub
         bushes.push({ x: px, y: py - 0.1, z: pz, s: 1.05 + rand() * 0.75, yaw: rand() * 6.28, tint: 0x5c8549 });
       }
     }
 
-    // Beach reeds right near sandy shoreline (3..12m inland)
     const reedR = coastR - (3 + rand() * 10);
     const rx = ISLAND_CENTER_X + Math.cos(theta) * reedR;
     const rz = ISLAND_CENTER_Z + Math.sin(theta) * reedR;
@@ -522,18 +756,17 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
     }
   }
 
-  // --- C. Urban Parks, Plazas, Planter Trees & Hospital/School Hedges (#73, #74) ---
+  // Urban Parks, Plazas & Parking
   const parkGrassMat = new THREE.MeshStandardMaterial({ color: 0x457c3a, roughness: 0.92 });
   const pathStoneMat = new THREE.MeshStandardMaterial({ color: 0xc2bdb2, roughness: 0.84 });
   const benchMat = new THREE.MeshStandardMaterial({ color: 0x7c5434, roughness: 0.85 });
-  const waterPoolMat = new THREE.MeshPhysicalMaterial({ color: 0x2299c7, roughness: 0.12, clearcoat: 1.0 });
+  const waterPoolMat = new THREE.MeshPhysicalMaterial({ color: 0x2299c7, roughness: 0.12, clearcoat: 0.85 });
   const parkingAsphaltMat = new THREE.MeshStandardMaterial({ color: 0x2b323d, roughness: 0.88 });
   const parkingLineMat = new THREE.MeshBasicMaterial({ color: 0xdbe2ea });
 
   for (const pb of parkBlocks) {
     const { bx, bz, kind } = pb;
     if (kind === 'park') {
-      // Lush urban park lawn with diagonal stone paths, fountain/pond & shade trees
       const lawn = new THREE.Mesh(new THREE.BoxGeometry(47.2, 0.12, 47.2), parkGrassMat);
       lawn.position.set(bx, 0.25, bz);
       lawn.receiveShadow = true;
@@ -547,15 +780,13 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
       pathB.position.set(bx, 0.33, bz);
       scene.add(pathA, pathB);
 
-      // Central circular stone fountain
-      const rim = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 4.7, 0.65, 18), pathStoneMat);
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 4.7, 0.65, 16), pathStoneMat);
       rim.position.set(bx, 0.52, bz);
-      const basin = new THREE.Mesh(new THREE.CylinderGeometry(3.7, 3.7, 0.16, 18), waterPoolMat);
+      const basin = new THREE.Mesh(new THREE.CylinderGeometry(3.7, 3.7, 0.16, 16), waterPoolMat);
       basin.position.set(bx, 0.78, bz);
       scene.add(rim, basin);
       registerCircleFn(bx, bz, 4.6, 'prop');
 
-      // 4 park shade trees & benches in corners
       for (const [ox, oz] of [[-14, -14], [14, -14], [-14, 14], [14, 14]]) {
         oaks.push({ x: bx + ox, y: 0.18, z: bz + oz, s: 0.92, yaw: rand() * 6.28 });
         registerCircleFn(bx + ox, bz + oz, 0.7, 'tree');
@@ -568,7 +799,6 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
         scene.add(bench);
       }
     } else if (kind === 'plaza') {
-      // Italian Piazza with travertine paving, monument obelisk & cypress planters
       const paving = new THREE.Mesh(new THREE.BoxGeometry(47.6, 0.14, 47.6), pathStoneMat);
       paving.position.set(bx, 0.26, bz);
       paving.receiveShadow = true;
@@ -587,7 +817,6 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
         registerCircleFn(bx + ox, bz + oz, 0.55, 'tree');
       }
     } else if (kind === 'parking') {
-      // Open urban public parking lot with painted stall lines & perimeter hedges
       const lot = new THREE.Mesh(new THREE.BoxGeometry(47.2, 0.08, 47.2), parkingAsphaltMat);
       lot.position.set(bx, 0.24, bz);
       lot.receiveShadow = true;
@@ -607,7 +836,6 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
     }
   }
 
-  // Sidewalk tree planters every ~18–22m along Metropoli central avenues (strictly outside road lanes >= 11.2m from center!)
   const planterGeo = new THREE.BoxGeometry(2.0, 0.26, 2.0);
   const planterMat = new THREE.MeshStandardMaterial({ color: 0x78716c, roughness: 0.88 });
   const planterPositions = [];
@@ -633,21 +861,28 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
     planters.setMatrixAt(idx, dummy.matrix);
   });
   planters.instanceMatrix.needsUpdate = true;
+  planters.frustumCulled = true;
+  planters.computeBoundingSphere();
   scene.add(planters);
 
-  // Ornamental hedges bordering Ospedale Metropoli (-33, -33) and Scuola Metropoli (-99, -33) (#73)
   for (const [hx, hz] of [[-52, -16], [-14, -16], [-118, -16], [-80, -16], [-52, -50], [-118, -50]]) {
     bushes.push({ x: hx, y: 0.22, z: hz, s: 0.9, yaw: 0, tint: 0x2e6f34 });
   }
 
-  // --- D. Build High-Performance InstancedMeshes for Every Flora Species ---
+  const finalizeInst = (im) => {
+    im.instanceMatrix.needsUpdate = true;
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    im.frustumCulled = true;
+    im.computeBoundingSphere();
+    return im;
+  };
+
   const barkMat = new THREE.MeshStandardMaterial({ color: 0x624532, roughness: 0.94 });
   const cypressBarkMat = new THREE.MeshStandardMaterial({ color: 0x523928, roughness: 0.95 });
 
-  // 1. Umbrella Maritime Pines (tall curving trunk + wide flattened Mediterranean canopy)
   if (pines.length > 0) {
-    const pTrunkGeo = new THREE.CylinderGeometry(0.24, 0.44, 6.4, 8);
-    const pCrownGeo = new THREE.SphereGeometry(3.5, 10, 8);
+    const pTrunkGeo = new THREE.CylinderGeometry(0.24, 0.44, 6.4, 7);
+    const pCrownGeo = new THREE.SphereGeometry(3.5, 9, 7);
     pCrownGeo.scale(1.25, 0.48, 1.25);
     const pCrownMat = new THREE.MeshStandardMaterial({ color: 0x2e6231, roughness: 0.84 });
 
@@ -667,17 +902,13 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
       colorTmp.setHex(i % 2 === 0 ? 0x2e6231 : 0x377237);
       pCrowns.setColorAt(i, colorTmp);
     });
-    pTrunks.instanceMatrix.needsUpdate = true;
-    pCrowns.instanceMatrix.needsUpdate = true;
-    if (pCrowns.instanceColor) pCrowns.instanceColor.needsUpdate = true;
-    scene.add(pTrunks, pCrowns);
+    scene.add(finalizeInst(pTrunks), finalizeInst(pCrowns));
   }
 
-  // 2. Holm Oaks / Broadleaf Trees (branched trunk + organic multi-lobe rounded canopy)
   if (oaks.length > 0) {
-    const oTrunkGeo = new THREE.CylinderGeometry(0.26, 0.42, 3.8, 8);
+    const oTrunkGeo = new THREE.CylinderGeometry(0.26, 0.42, 3.8, 7);
     const oCrown1Geo = new THREE.DodecahedronGeometry(2.7, 1);
-    const oCrown2Geo = new THREE.DodecahedronGeometry(2.0, 1);
+    const oCrown2Geo = new THREE.DodecahedronGeometry(2.0, 0);
     const oCrownMat = new THREE.MeshStandardMaterial({ color: 0x3f7836, roughness: 0.85 });
 
     const oTrunks = new THREE.InstancedMesh(oTrunkGeo, barkMat, oaks.length);
@@ -704,18 +935,12 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
       oC1.setColorAt(i, colorTmp);
       oC2.setColorAt(i, colorTmp);
     });
-    oTrunks.instanceMatrix.needsUpdate = true;
-    oC1.instanceMatrix.needsUpdate = true;
-    oC2.instanceMatrix.needsUpdate = true;
-    if (oC1.instanceColor) oC1.instanceColor.needsUpdate = true;
-    if (oC2.instanceColor) oC2.instanceColor.needsUpdate = true;
-    scene.add(oTrunks, oC1, oC2);
+    scene.add(finalizeInst(oTrunks), finalizeInst(oC1), finalizeInst(oC2));
   }
 
-  // 3. Italian Cypresses (slender flame silhouette)
   if (cypresses.length > 0) {
     const cTrunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 2.4, 6);
-    const cBodyGeo = new THREE.ConeGeometry(1.15, 8.8, 9);
+    const cBodyGeo = new THREE.ConeGeometry(1.15, 8.8, 8);
     const cMat = new THREE.MeshStandardMaterial({ color: 0x244d2a, roughness: 0.86 });
 
     const cTrunks = new THREE.InstancedMesh(cTrunkGeo, cypressBarkMat, cypresses.length);
@@ -732,14 +957,11 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
       dummy.updateMatrix();
       cBodies.setMatrixAt(i, dummy.matrix);
     });
-    cTrunks.instanceMatrix.needsUpdate = true;
-    cBodies.instanceMatrix.needsUpdate = true;
-    scene.add(cTrunks, cBodies);
+    scene.add(finalizeInst(cTrunks), finalizeInst(cBodies));
   }
 
-  // 4. Mediterranean Bushes, Underbrush, Hedges & Tamarisks
   if (bushes.length > 0) {
-    const bGeo = new THREE.DodecahedronGeometry(1.15, 1);
+    const bGeo = new THREE.DodecahedronGeometry(1.15, 0);
     const bMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
     const bInst = new THREE.InstancedMesh(bGeo, bMat, bushes.length);
     bushes.forEach((p, i) => {
@@ -751,14 +973,11 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
       colorTmp.setHex(p.tint || 0x3b6e32);
       bInst.setColorAt(i, colorTmp);
     });
-    bInst.instanceMatrix.needsUpdate = true;
-    if (bInst.instanceColor) bInst.instanceColor.needsUpdate = true;
-    scene.add(bInst);
+    scene.add(finalizeInst(bInst));
   }
 
-  // 5. Sculpted Slope Rocks
   if (rocks.length > 0) {
-    const rGeo = new THREE.IcosahedronGeometry(1.65, 1);
+    const rGeo = new THREE.IcosahedronGeometry(1.65, 0);
     const rMat = new THREE.MeshStandardMaterial({ color: 0x737b84, roughness: 0.9 });
     const rInst = new THREE.InstancedMesh(rGeo, rMat, rocks.length);
     rocks.forEach((p, i) => {
@@ -768,14 +987,12 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
       dummy.updateMatrix();
       rInst.setMatrixAt(i, dummy.matrix);
     });
-    rInst.instanceMatrix.needsUpdate = true;
-    scene.add(rInst);
+    scene.add(finalizeInst(rInst));
   }
 
-  // 6. Coastal Palms with gracefully curved segmented trunks + arched frond rosette
   if (palms.length > 0) {
-    const pSeg1Geo = new THREE.CylinderGeometry(0.24, 0.40, 4.4, 8);
-    const pSeg2Geo = new THREE.CylinderGeometry(0.18, 0.25, 4.2, 8);
+    const pSeg1Geo = new THREE.CylinderGeometry(0.24, 0.40, 4.4, 7);
+    const pSeg2Geo = new THREE.CylinderGeometry(0.18, 0.25, 4.2, 7);
     const palmBarkMat = new THREE.MeshStandardMaterial({ color: 0x826040, roughness: 0.92 });
     const frondGeo = new THREE.ConeGeometry(3.4, 1.85, 7);
     const frondMat = new THREE.MeshStandardMaterial({ color: 0x338036, roughness: 0.78 });
@@ -808,13 +1025,9 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
       dummy.updateMatrix();
       crowns.setMatrixAt(i, dummy.matrix);
     });
-    seg1.instanceMatrix.needsUpdate = true;
-    seg2.instanceMatrix.needsUpdate = true;
-    crowns.instanceMatrix.needsUpdate = true;
-    scene.add(seg1, seg2, crowns);
+    scene.add(finalizeInst(seg1), finalizeInst(seg2), finalizeInst(crowns));
   }
 
-  // 7. Wind-Swaying Alpha-Tested Coastal Beach Reeds (crossed billboard planes, alphaTest: 0.5)
   let reedUniforms = null;
   if (reeds.length > 0) {
     const reedTex = makeReedTexture();
@@ -847,31 +1060,29 @@ export function buildMediterraneanFloraAndParks(scene, getGroundHeightFn, getBri
         rInst.setMatrixAt(idx++, dummy.matrix);
       }
     });
-    rInst.instanceMatrix.needsUpdate = true;
-    scene.add(rInst);
+    scene.add(finalizeInst(rInst));
   }
 
   return { reedUniforms };
 }
 
-// Per-frame animation for Mediterranean waves, shoreline foam, moored boats, lighthouse beam & coastal reeds
-export function updateSeaAndFloraAnimation(coastAnim, dt, timeSec) {
+export function updateSeaAndFloraAnimation(coastAnim, dt, timeSec, weather = null) {
   if (!coastAnim) return;
   const detail = coastAnim.seaDetail || 'waves';
 
-  if (coastAnim.oceanMesh) {
-    if (detail === 'static') {
-      coastAnim.oceanMesh.position.y = SEA_LEVEL;
-    } else {
-      coastAnim.oceanMesh.position.y = SEA_LEVEL + Math.sin(timeSec * 1.35) * 0.11;
-    }
-  }
-
-  if (coastAnim.foamMesh) {
-    coastAnim.foamMesh.visible = detail !== 'static';
-    if (coastAnim._foamTex && detail === 'foam') {
-      coastAnim._foamTex.offset.y = Math.sin(timeSec * 1.1) * 0.12;
-      coastAnim._foamTex.offset.x = (timeSec * 0.04) % 1;
+  if (coastAnim.seaUniforms) {
+    coastAnim.seaUniforms.uTime.value = timeSec;
+    coastAnim.seaUniforms.uWaveAmp.value = detail === 'static' ? 0.0 : 1.0;
+    coastAnim.seaUniforms.uFoamAmt.value = detail === 'static' ? 0.25 : (detail === 'foam' ? 1.0 : 0.72);
+    if (weather) {
+      if (weather.skyUniforms && weather.skyUniforms.sunDir) {
+        coastAnim.seaUniforms.uSunDir.value.copy(weather.skyUniforms.sunDir.value);
+      }
+      coastAnim.seaUniforms.uDayFactor.value = weather.dayFactor ?? 1.0;
+      if (weather.scene && weather.scene.fog) {
+        coastAnim.seaUniforms.uFogColor.value.copy(weather.scene.fog.color);
+        coastAnim.seaUniforms.uFogDensity.value = weather.scene.fog.density;
+      }
     }
   }
 

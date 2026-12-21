@@ -161,12 +161,61 @@ export function buildHighPolyAirlinerMesh(liveryHex = 0x0284c7, scale = 1.0) {
   return root;
 }
 
-// Builds the Airport Seawall, Fenced Coastal International Airport, Animated Access Gates & AI Airliners
+// High-Poly AI / Playable Helicopter Mesh helper for Living Skies (#219)
+export function buildAmbientHelicopterMesh(bodyHex = 0x0f172a, accentHex = 0x38bdf8) {
+  const root = new THREE.Group();
+  const bodyMat = new THREE.MeshPhysicalMaterial({ color: bodyHex, metalness: 0.45, roughness: 0.25, clearcoat: 0.8 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.35, metalness: 0.35 });
+  const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.08, metalness: 0.2, transparent: true, opacity: 0.68 });
+  const metalMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.8, roughness: 0.25 });
+
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.55, 4.4), bodyMat);
+  cabin.position.set(0, 1.35, 0);
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(1.05, 14, 10), glassMat);
+  nose.scale.set(0.98, 0.72, 1.35);
+  nose.position.set(0, 1.32, -2.2);
+  const tailBoom = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.36, 5.2, 10), bodyMat);
+  tailBoom.rotation.x = Math.PI / 2;
+  tailBoom.position.set(0, 1.48, 4.4);
+  const tailFin = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.5, 0.85), accentMat);
+  tailFin.position.set(0, 1.95, 6.7);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.24, 3.8), accentMat);
+  stripe.position.set(0, 1.15, 0.1);
+  // Landing skids
+  for (const sx of [-0.95, 0.95]) {
+    const skid = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 3.8, 8), metalMat);
+    skid.rotation.x = Math.PI / 2;
+    skid.position.set(sx, 0.18, -0.1);
+    const s1 = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.8, 6), metalMat);
+    s1.position.set(sx * 0.85, 0.52, -1.0);
+    const s2 = s1.clone();
+    s2.position.z = 0.9;
+    root.add(skid, s1, s2);
+  }
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.65, 8), metalMat);
+  mast.position.set(0, 2.38, -0.1);
+  const mainRotor = new THREE.Group();
+  mainRotor.position.set(0, 2.68, -0.1);
+  const b1 = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.06, 0.28), metalMat);
+  const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.06, 9.2), metalMat);
+  mainRotor.add(b1, b2);
+  const tailRotor = new THREE.Group();
+  tailRotor.position.set(0.22, 1.85, 6.7);
+  const tb = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.35, 0.14), metalMat);
+  tailRotor.add(tb);
+
+  root.add(cabin, nose, tailBoom, tailFin, stripe, mast, mainRotor, tailRotor);
+  return { root, mainRotor, tailRotor };
+}
+
+// Builds the Airport Seawall, Fenced Coastal International Airport, Open Hangar, Animated Access Gates & Living Skies
 export function buildCoastAndAirport(world, scene, weather, addBuildingFn, registerBoxFn, registerCircleFn, registerBuildingAABBFn) {
   const animState = {
     oceanMesh: null,
     radarDish: null,
     airliners: [],
+    highOrbitAirliners: [],
+    aiHelicopters: [],
     airportGates: []
   };
 
@@ -347,11 +396,67 @@ export function buildCoastAndAirport(world, scene, weather, addBuildingFn, regis
     });
   }
 
-  // 5. Twin Arched Airport Hangars (High-Poly curved roofs)
-  const hangarMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.55, roughness: 0.42 });
-  const hangarTrim = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.4, roughness: 0.5 });
-  for (const hx of [-215, 155]) {
-    const hz = 478;
+  // 5. OPEN WALKABLE MAIN HANGAR (hx = -215, 48m wide x 13m high, DoubleSide walls, zero front blocker #209) + East Utility Hangar (hx = 155)
+  const hangarMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.52, roughness: 0.44, side: THREE.DoubleSide });
+  const hangarTrim = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.36, roughness: 0.52, side: THREE.DoubleSide });
+  const hangarFloorMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.82, metalness: 0.08 });
+  const bayLightMat = new THREE.MeshStandardMaterial({ color: 0xfef9c3, emissive: 0xfef08a, emissiveIntensity: 0.75 });
+  const stallLineMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+
+  // Open Main West Hangar (-215, 478)
+  {
+    const hx = -215, hz = 478;
+    const hw = 48, hd = 34, hh = 13;
+    const hg = new THREE.Group();
+    const wallL = new THREE.Mesh(new THREE.BoxGeometry(1.2, hh, hd), hangarTrim);
+    wallL.position.set(-hw * 0.5, hh * 0.5, 0);
+    const wallR = new THREE.Mesh(new THREE.BoxGeometry(1.2, hh, hd), hangarTrim);
+    wallR.position.set(hw * 0.5, hh * 0.5, 0);
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(hw + 1.2, hh + 3.5, 1.2), hangarTrim);
+    backWall.position.set(0, (hh + 3.5) * 0.5, -hd * 0.5);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(hw - 0.8, hd + 6), hangarFloorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(0, 0.055, 2.5);
+    floor.receiveShadow = true;
+    const archRoof = new THREE.Mesh(new THREE.CylinderGeometry(hw * 0.505, hw * 0.505, hd + 1.0, 20, 1, true, 0, Math.PI), hangarMat);
+    archRoof.rotation.x = Math.PI / 2;
+    archRoof.rotation.z = Math.PI / 2;
+    archRoof.scale.set(0.38, 1, 1);
+    archRoof.position.set(0, hh, 0);
+    // Open front header lintel well above aircraft tails (y = 12.6m)
+    const header = new THREE.Mesh(new THREE.BoxGeometry(hw + 1.2, 1.2, 1.0), hangarMat);
+    header.position.set(0, hh - 0.4, hd * 0.5);
+    hg.add(wallL, wallR, backWall, floor, archRoof, header);
+    // Overhead interior hangar lights + 3 yellow parking stall guides inside
+    for (const lx of [-15, 0, 15]) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.18, 0.6), bayLightMat);
+      strip.position.set(lx, hh - 0.8, -2);
+      hg.add(strip);
+      const line = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 26), stallLineMat);
+      line.rotation.x = -Math.PI / 2;
+      line.position.set(lx, 0.068, 2);
+      hg.add(line);
+    }
+    hg.position.set(hx, 0, hz);
+    scene.add(hg);
+    // Solid colliders ONLY on left, right & back walls — front is 100% open & walkable!
+    registerBoxFn(hx - hw * 0.5 - 0.8, hx - hw * 0.5 + 0.8, hz - hd * 0.5 - 0.6, hz + hd * 0.5 + 0.4, 'building');
+    registerBoxFn(hx + hw * 0.5 - 0.8, hx + hw * 0.5 + 0.8, hz - hd * 0.5 - 0.6, hz + hd * 0.5 + 0.4, 'building');
+    registerBoxFn(hx - hw * 0.5 - 0.8, hx + hw * 0.5 + 0.8, hz - hd * 0.5 - 0.8, hz - hd * 0.5 + 0.8, 'building');
+    if (registerBuildingAABBFn) {
+      // Only register upper roof & side walls so aircraft taxiing inside do not collide with front opening
+      registerBuildingAABBFn({
+        id: 'airport_hangar_west_roof',
+        minX: hx - hw * 0.5, maxX: hx + hw * 0.5,
+        minY: hh - 0.5, maxY: hh + 9.5,
+        minZ: hz - hd * 0.5, maxZ: hz + hd * 0.5
+      });
+    }
+  }
+
+  // East Utility Hangar (155, 478)
+  {
+    const hx = 155, hz = 478;
     const hg = new THREE.Group();
     const baseWallL = new THREE.Mesh(new THREE.BoxGeometry(1.4, 11, 34), hangarTrim);
     baseWallL.position.set(-19, 5.5, 0);
@@ -364,7 +469,6 @@ export function buildCoastAndAirport(world, scene, weather, addBuildingFn, regis
     archRoof.rotation.z = Math.PI / 2;
     archRoof.scale.set(0.5, 1, 1);
     archRoof.position.set(0, 11, 0);
-    archRoof.castShadow = true;
     hg.add(baseWallL, baseWallR, backWall, archRoof);
     hg.position.set(hx, 0, hz);
     scene.add(hg);
@@ -377,6 +481,23 @@ export function buildCoastAndAirport(world, scene, weather, addBuildingFn, regis
         minZ: hz - 17.8, maxZ: hz + 17.5
       });
     }
+  }
+
+  // Airport Apron Helipad ('H' pad at 15, 520)
+  {
+    const hPad = new THREE.Group();
+    const padBase = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 7.5, 0.14, 24), new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85 }));
+    const ring = new THREE.Mesh(new THREE.RingGeometry(5.6, 6.2, 28), new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide }));
+    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.08;
+    const hMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+    const hL = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 5.4), hMat);
+    hL.rotation.x = -Math.PI / 2; hL.position.set(-1.6, 0.09, 0);
+    const hR = hL.clone(); hR.position.x = 1.6;
+    const hC = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 0.9), hMat);
+    hC.rotation.x = -Math.PI / 2; hC.position.set(0, 0.09, 0);
+    hPad.add(padBase, ring, hL, hR, hC);
+    hPad.position.set(15, 0.06, 520);
+    scene.add(hPad);
   }
 
   // 6. Airport Perimeter Metallic Security Fence + 2 Animated Lifting Barrier Access Gates (#43)
@@ -482,7 +603,158 @@ export function buildCoastAndAirport(world, scene, weather, addBuildingFn, regis
     circuitT: 0
   });
 
+  // 8. LIVING SKIES (#219): 2 High-Altitude Orbiting Airliners with contrails over Metropoli + 2 AI Helicopters cycling helipads
+  const contrailMat = new THREE.MeshBasicMaterial({
+    color: 0xf8fafc, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false
+  });
+  for (let i = 0; i < 2; i++) {
+    const hiJet = buildHighPolyAirlinerMesh(i === 0 ? 0x0ea5e9 : 0xf59e0b, 0.85);
+    for (const sz of [-5.2, 5.2]) {
+      const trail = new THREE.Mesh(new THREE.PlaneGeometry(58, 1.4), contrailMat);
+      trail.rotation.x = -Math.PI / 2;
+      trail.position.set(-34, 1.9, sz);
+      hiJet.add(trail);
+    }
+    scene.add(hiJet);
+    animState.highOrbitAirliners.push({
+      mesh: hiJet,
+      angle: i * Math.PI + 0.4,
+      rx: i === 0 ? 480 : 610,
+      rz: i === 0 ? 420 : 540,
+      cx: i === 0 ? 40 : 120,
+      cz: i === 0 ? -40 : -180,
+      alt: i === 0 ? 105 : 124,
+      speed: i === 0 ? 0.045 : -0.036
+    });
+  }
+
+  // 2 AI Helicopters cycling smoothly between Airport Helipad, Ospedale Metropoli Roof & Horizon Corp Roof
+  const helipads = [
+    { x: 15, y: 0.2, z: 520, name: 'Aeroporto' },
+    { x: -33, y: 29.2, z: -33, name: 'Ospedale Metropoli' },
+    { x: 33, y: 126.4, z: 33, name: 'Horizon Corp' },
+    { x: -33, y: 80.2, z: 99, name: 'Torri Sud' }
+  ];
+  for (let h = 0; h < 2; h++) {
+    const hm = buildAmbientHelicopterMesh(h === 0 ? 0x0f172a : 0x0284c7, h === 0 ? 0xf59e0b : 0xf8fafc);
+    const startPad = helipads[h];
+    hm.root.position.set(startPad.x, startPad.y, startPad.z);
+    scene.add(hm.root);
+    animState.aiHelicopters.push({
+      ...hm,
+      pads: helipads,
+      padIdx: h,
+      nextPadIdx: (h + 2) % helipads.length,
+      phase: 'idle', // idle | takeoff | cruise | descend
+      timer: 5 + h * 4,
+      x: startPad.x, y: startPad.y, z: startPad.z,
+      heading: 0,
+      cruiseAlt: h === 0 ? 142 : 154
+    });
+  }
+
   return animState;
+}
+
+// Builds 3 Architectural City Toll / Dogana Gates right after highway viaduct exits (#222)
+export function buildCityTollGates(scene, registerBoxFn) {
+  const tollGates = [];
+  const pillarMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.45 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.45, metalness: 0.5 });
+  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xd97706, emissiveIntensity: 0.35, roughness: 0.35 });
+  const redMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.4 });
+  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
+
+  const makeTollSign = (label) => {
+    const c = document.createElement('canvas');
+    c.width = 512; c.height = 96;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#046a38';
+    ctx.fillRect(0, 0, 512, 96);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(5, 5, 502, 86);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 30px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, 256, 48);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  };
+
+  const configs = [
+    { id: 'dogana_metropoli_a4', city: 'Metropoli', label: 'DOGANA METROPOLI • PASS €15', x: 342, z: 0, rotY: Math.PI / 2 },
+    { id: 'dogana_valverde_a1', city: 'Valverde', label: 'DOGANA VALVERDE • PASS €15', x: 0, z: -782, rotY: 0 },
+    { id: 'dogana_pietralta_a4', city: 'Pietralta', label: 'DOGANA PIETRALTA • PASS €15', x: 832, z: 0, rotY: Math.PI / 2 }
+  ];
+
+  for (const cfg of configs) {
+    const g = new THREE.Group();
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(27.0, 1.35, 6.2), roofMat);
+    canopy.position.set(0, 6.4, 0);
+    const accent = new THREE.Mesh(new THREE.BoxGeometry(27.2, 0.28, 6.4), stripeMat);
+    accent.position.set(0, 5.75, 0);
+    g.add(canopy, accent);
+
+    // Side & center toll booths leaving 2 wide 9.5m clear drive-through lanes
+    for (const bx of [-12.6, 0, 12.6]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(1.8, 5.8, 4.2), pillarMat);
+      col.position.set(bx, 2.9, 0);
+      g.add(col);
+    }
+
+    const signTex = makeTollSign(cfg.label);
+    const signMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.4, emissive: 0x043d20, emissiveIntensity: 0.35 });
+    for (const fz of [-3.22, 3.22]) {
+      const s = new THREE.Mesh(new THREE.BoxGeometry(18.0, 2.0, 0.16), signMat);
+      s.position.set(0, 7.6, fz);
+      if (fz < 0) s.rotation.y = Math.PI;
+      g.add(s);
+    }
+
+    // Two lifting barrier arms (left lane + right lane)
+    const arms = [];
+    for (const laneSide of [-1, 1]) {
+      const pivot = new THREE.Group();
+      pivot.position.set(laneSide * 1.1, 1.3, 0);
+      const armLen = 9.2;
+      for (let s = 0; s < 6; s++) {
+        const seg = new THREE.Mesh(new THREE.BoxGeometry(armLen / 6, 0.16, 0.14), s % 2 === 0 ? redMat : whiteMat);
+        seg.position.x = laneSide * ((s + 0.5) * (armLen / 6));
+        pivot.add(seg);
+      }
+      g.add(pivot);
+      arms.push({ pivot, side: laneSide });
+    }
+
+    g.position.set(cfg.x, 0.04, cfg.z);
+    g.rotation.y = cfg.rotY;
+    scene.add(g);
+
+    // Register solid colliders ONLY on the side & center booths (keep lanes passable!)
+    const cosR = Math.cos(cfg.rotY), sinR = Math.sin(cfg.rotY);
+    for (const bx of [-12.6, 0, 12.6]) {
+      const wx = cfg.x + bx * cosR;
+      const wz = cfg.z - bx * sinR;
+      registerBoxFn(wx - 1.1, wx + 1.1, wz - 1.8, wz + 1.8, 'toll_booth');
+    }
+
+    tollGates.push({
+      id: cfg.id,
+      city: cfg.city,
+      x: cfg.x,
+      z: cfg.z,
+      rotY: cfg.rotY,
+      arms,
+      openAmt: 0,
+      paidUntil: 0,
+      smashedTimer: 0,
+      promptCooldown: 0
+    });
+  }
+  return tollGates;
 }
 
 // Builds the High Cable-Stayed East Mountain Bridge (28m above datum / 42m above canyon!)
@@ -524,34 +796,48 @@ export function buildHighMountainViaducts(scene, weather, getBridgeElevFn, getGr
       const pitch = Math.atan2(dy, step);
 
       const segGroup = new THREE.Group();
-      // Box girder underside strictly below asphalt surface
-      const girder = new THREE.Mesh(new THREE.BoxGeometry(isEast ? len : 24.4, 2.2, isEast ? 24.4 : len), concreteMat);
+      // Upgraded 2+2 lane highway deck: 27.6m wide (2 lanes each way 3.6m + 2.2m emergency shoulders + 0.8m central Jersey median #220)
+      const girder = new THREE.Mesh(new THREE.BoxGeometry(isEast ? len : 28.2, 2.2, isEast ? 28.2 : len), concreteMat);
       girder.position.y = -1.16;
       girder.receiveShadow = true;
-      girder.castShadow = true;
       segGroup.add(girder);
 
-      const asphalt = new THREE.Mesh(new THREE.PlaneGeometry(isEast ? len : 23.2, isEast ? 23.2 : len), roadMat);
+      const asphalt = new THREE.Mesh(new THREE.PlaneGeometry(isEast ? len : 26.8, isEast ? 26.8 : len), roadMat);
       asphalt.rotation.x = -Math.PI / 2;
       asphalt.position.y = 0.03;
       asphalt.receiveShadow = true;
       segGroup.add(asphalt);
 
-      const centerLine = new THREE.Mesh(new THREE.PlaneGeometry(isEast ? len : 0.38, isEast ? 0.38 : len), stripeMat);
-      centerLine.rotation.x = -Math.PI / 2;
-      centerLine.position.y = 0.055;
-      segGroup.add(centerLine);
+      // Concrete central Jersey barrier divider (0.8m wide) with yellow/white reflector top
+      const median = new THREE.Mesh(new THREE.BoxGeometry(isEast ? len : 0.78, 0.85, isEast ? 0.78 : len), concreteMat);
+      median.position.y = 0.42;
+      segGroup.add(median);
+      const centerRefl = new THREE.Mesh(new THREE.PlaneGeometry(isEast ? len : 0.24, isEast ? 0.24 : len), stripeMat);
+      centerRefl.rotation.x = -Math.PI / 2;
+      centerRefl.position.y = 0.87;
+      segGroup.add(centerRefl);
 
-      for (const side of [-10.5, 10.5]) {
-        const el = new THREE.Mesh(new THREE.PlaneGeometry(isEast ? len : 0.34, isEast ? 0.34 : len), edgeLineMat);
+      // Dashed white lane dividers separating fast & slow lanes in each direction (±4.8m)
+      if (i % 2 === 0) {
+        for (const laneX of [-4.8, 4.8]) {
+          const dash = new THREE.Mesh(new THREE.PlaneGeometry(isEast ? len * 0.52 : 0.22, isEast ? 0.22 : len * 0.52), edgeLineMat);
+          dash.rotation.x = -Math.PI / 2;
+          dash.position.set(isEast ? 0 : laneX, 0.056, isEast ? laneX : 0);
+          segGroup.add(dash);
+        }
+      }
+
+      // Solid white shoulder lines separating emergency breakdown shoulders (±9.8m)
+      for (const side of [-9.8, 9.8]) {
+        const el = new THREE.Mesh(new THREE.PlaneGeometry(isEast ? len : 0.30, isEast ? 0.30 : len), edgeLineMat);
         el.rotation.x = -Math.PI / 2;
-        el.position.set(isEast ? 0 : side, 0.055, isEast ? side : 0);
+        el.position.set(isEast ? 0 : side, 0.056, isEast ? side : 0);
         segGroup.add(el);
       }
 
-      // Solid concrete parapets + metallic top rail along both edges
-      for (const side of [-12.0, 12.0]) {
-        const wall = new THREE.Mesh(new THREE.BoxGeometry(isEast ? len : 0.7, 1.35, isEast ? 0.7 : len), concreteMat);
+      // Solid outer concrete parapets + metallic guard top rail (±13.6m)
+      for (const side of [-13.6, 13.6]) {
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(isEast ? len : 0.72, 1.35, isEast ? 0.72 : len), concreteMat);
         wall.position.set(isEast ? 0 : side, 0.65, isEast ? side : 0);
         const topBar = new THREE.Mesh(new THREE.BoxGeometry(isEast ? len : 0.25, 0.25, isEast ? 0.25 : len), railMat);
         topBar.position.set(isEast ? 0 : side, 1.55, isEast ? side : 0);
@@ -591,9 +877,9 @@ export function buildHighMountainViaducts(scene, weather, getBridgeElevFn, getGr
     scene.add(flare);
   }
 
-  // Smooth guardrail colliders inset past flared entry so angled ramp approaches glide smoothly (#25)
-  registerBoxFn(354, 818, -13.6, -12.0, 'guardrail');
-  registerBoxFn(354, 818, 12.0, 13.6, 'guardrail');
+  // Smooth guardrail colliders inset past flared entry so angled ramp approaches glide smoothly (#25, #220)
+  registerBoxFn(354, 818, -15.0, -13.4, 'guardrail');
+  registerBoxFn(354, 818, 13.4, 15.0, 'guardrail');
 
   // Deep canyon river sparkling far below the East bridge (y = -11m)
   const river = new THREE.Mesh(
@@ -687,8 +973,8 @@ export function buildHighMountainViaducts(scene, weather, getBridgeElevFn, getGr
     scene.add(flare);
   }
 
-  registerBoxFn(-13.6, -12.0, -768, -354, 'guardrail');
-  registerBoxFn(12.0, 13.6, -768, -354, 'guardrail');
+  registerBoxFn(-15.0, -13.4, -768, -354, 'guardrail');
+  registerBoxFn(13.4, 15.0, -768, -354, 'guardrail');
 
   // Monumental twin parabolic concrete arches + vertical spandrel columns
   for (const ax of [-9.5, 9.5]) {

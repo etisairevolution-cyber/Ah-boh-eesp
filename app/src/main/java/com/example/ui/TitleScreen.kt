@@ -21,12 +21,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.LocalHospital
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -133,9 +133,9 @@ fun TitleScreen(
                 Spacer(modifier = Modifier.height(18.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TitleFeatureChip(Icons.Filled.DirectionsCar, stringResource(R.string.feature_open_world))
-                    TitleFeatureChip(Icons.Filled.LocalHospital, stringResource(R.string.feature_careers))
-                    TitleFeatureChip(Icons.Filled.School, stringResource(R.string.feature_life_sim))
+                    TitleFeatureChip(Icons.Filled.Place, stringResource(R.string.feature_open_world))
+                    TitleFeatureChip(Icons.Filled.Build, stringResource(R.string.feature_careers))
+                    TitleFeatureChip(Icons.Filled.Star, stringResource(R.string.feature_life_sim))
                 }
             }
 
@@ -162,7 +162,7 @@ fun TitleScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Save,
+                            imageVector = Icons.Filled.CheckCircle,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(26.dp)
