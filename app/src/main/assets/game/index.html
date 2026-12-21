@@ -58,7 +58,7 @@
       position: fixed; inset: 0; pointer-events: none; z-index: 20;
     }
     .hud-top-left {
-      position: absolute; top: 8px; left: 8px; display: flex; gap: 8px; align-items: flex-start;
+      position: absolute; top: max(12px, env(safe-area-inset-top)); left: max(10px, env(safe-area-inset-left)); display: flex; gap: 8px; align-items: flex-start;
     }
     .minimap-wrap {
       width: 102px; height: 102px; border-radius: 14px; overflow: hidden;
@@ -104,7 +104,7 @@
 
     /* Center-top job / GPS / notification banners safely clear of left HUD & right Salvato/Pause badges */
     .hud-top-center {
-      position: absolute; top: 8px; left: 328px; right: 154px;
+      position: absolute; top: max(12px, env(safe-area-inset-top)); left: 332px; right: 148px;
       display: flex; flex-direction: column; align-items: center; gap: 5px;
     }
     #gps-banner, #mission-banner {
@@ -134,13 +134,20 @@
     .npc-speaker { font-size: 11px; font-weight: 800; color: var(--accent); margin-bottom: 2px; }
     .npc-line { font-size: 12px; color: var(--text); line-height: 1.35; }
 
-    /* Compact Speedometer + Gear Pill clear of car body */
+    /* Dedicated Speedometer + Gear Telemetry Pill above right pedals (never overlaps SIRENA!) */
     #speedo {
-      display: none; position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);
-      padding: 5px 14px; border-radius: 99px; background: rgba(11, 17, 32, 0.88);
-      border: 1.5px solid rgba(245, 158, 11, 0.65); font-family: ui-monospace, monospace;
-      font-size: 13px; font-weight: 800; color: var(--primary);
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); white-space: nowrap;
+      display: none; align-items: baseline; gap: 7px;
+      padding: 6px 14px; border-radius: 14px; background: rgba(11, 17, 32, 0.90);
+      border: 1.5px solid rgba(245, 158, 11, 0.72); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.48); white-space: nowrap;
+      pointer-events: none;
+    }
+    .speedo-val { font-size: 20px; font-weight: 900; color: var(--text); letter-spacing: -0.5px; }
+    .speedo-unit { font-size: 11px; font-weight: 700; color: var(--muted); }
+    .speedo-gear {
+      padding: 2px 7px; border-radius: 7px; background: rgba(245, 158, 11, 0.24);
+      border: 1px solid var(--primary); color: var(--primary); font-size: 13px; font-weight: 900;
     }
 
     /* Crosshair */
@@ -193,6 +200,19 @@
     .touch-btn.active, .touch-btn:active {
       transform: scale(0.93); background: rgba(245, 158, 11, 0.38); border-color: var(--primary);
     }
+    .touch-btn.is-active {
+      background: rgba(245, 158, 11, 0.34); border-color: var(--primary); color: #fffbeb;
+      box-shadow: 0 0 14px rgba(245, 158, 11, 0.46);
+    }
+    .touch-btn.accent.is-active {
+      background: rgba(56, 189, 248, 0.32); border-color: var(--accent); color: #e0f2fe;
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.5);
+    }
+    .touch-btn.danger.is-active {
+      background: rgba(239, 68, 68, 0.38); border-color: var(--danger); color: #fef2f2;
+      box-shadow: 0 0 14px rgba(239, 68, 68, 0.52);
+    }
+    .touch-btn.unowned { opacity: 0.42; }
     .touch-btn.primary { border-color: rgba(245, 158, 11, 0.75); color: var(--primary); }
     .touch-btn.accent { border-color: rgba(56, 189, 248, 0.75); color: var(--accent); }
     .touch-btn.danger { border-color: rgba(239, 68, 68, 0.75); color: #fca5a5; }
@@ -209,12 +229,12 @@
     #dpad-foot .right { grid-column: 3; grid-row: 2; }
     #dpad-foot .down { grid-column: 2; grid-row: 3; }
 
-    /* In-Car Steering Arrows (NO joystick) */
+    /* In-Car Steering Arrows (large ergonomic touch targets) */
     #steer-car {
-      display: none; position: absolute; bottom: 24px; left: 18px;
-      gap: 10px; align-items: center;
+      display: none; position: absolute; bottom: 16px; left: 16px;
+      gap: 12px; align-items: center;
     }
-    #steer-car .touch-btn { width: 68px; height: 64px; font-size: 22px; }
+    #steer-car .touch-btn { width: 72px; height: 70px; font-size: 24px; }
 
     /* Right Action Cluster */
     .right-cluster {
@@ -363,7 +383,6 @@
       <div class="npc-speaker" id="npc-speaker"></div>
       <div class="npc-line" id="npc-line"></div>
     </div>
-    <div id="speedo">0 km/h • M1</div>
 
     <button id="interact-prompt" type="button">
       <span class="key-cap">E</span>
@@ -390,6 +409,7 @@
 
     <!-- Right Action Cluster -->
     <div class="right-cluster">
+      <div id="speedo"><span class="speedo-val">0</span><span class="speedo-unit">km/h</span><span class="speedo-gear">M1</span></div>
       <div class="action-row">
         <button class="touch-btn mini-btn accent" id="btn-phone">📱 TEL</button>
         <button class="touch-btn mini-btn" data-weapon="0">1</button>
@@ -405,7 +425,7 @@
       <div class="action-row" id="car-pedals">
         <button class="touch-btn mini-btn accent" id="btn-siren">SIRENA</button>
         <button class="touch-btn mini-btn primary" id="btn-car-exit">ESCI</button>
-        <button class="touch-btn pedal danger" data-key="Space">DRIFT</button>
+        <button class="touch-btn pedal danger" id="btn-drift" data-key="Space">DRIFT</button>
         <button class="touch-btn pedal" data-key="KeyS">FRENO</button>
         <button class="touch-btn pedal success" data-key="KeyW">GAS</button>
       </div>

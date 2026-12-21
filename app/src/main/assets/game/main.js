@@ -23,6 +23,7 @@ class NuovaVitaGame {
     this.activeMission = null;
     this.autoSaveTimer = 0;
     this.fireCooldown = 0;
+    this.reverseCamTimer = 0;
 
     // Load initial cloud state from AndroidBridge (Firestore)
     this.state = this._loadInitialState();
@@ -34,7 +35,7 @@ class NuovaVitaGame {
       this.economy.processDailyContractTick();
     });
     this.weather.calendarMinutes = this.state.calendarMinutes || 0;
-    this.weather.setWeather(this.state.weatherState || 'SERENO');
+    this.weather.setWeather(this.state.weatherState || 'SERENO', true);
 
     this.world = new OpenWorld(this.scene, this.weather);
     this.vehicles = new VehicleManager(this.scene, this.world, this.sound, (patrolCar) => {
@@ -157,7 +158,7 @@ class NuovaVitaGame {
     this.renderer.setSize(w, h, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -200,9 +201,9 @@ class NuovaVitaGame {
 
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(w, h),
-        0.48, // strength
-        0.38, // radius
-        0.86  // threshold
+        0.25, // controlled strength so high-speed headlights/strobes never white-out car
+        0.35, // tight radius
+        0.93  // high luminance threshold
       );
       if (!halfFloatOk) {
         // Convert internal bloom targets to UnsignedByteType so GLES drivers without HalfFloat still render Bloom
@@ -318,6 +319,9 @@ class NuovaVitaGame {
         state: 'stroll', // stroll | pause | wait_light | talking | flee | police_chase
         talkTimer: 0,
         fleeTimer: 0,
+        hitCooldown: 0,
+        knockVx: 0,
+        knockVz: 0,
         warnedOnce: false,
         greetedOnce: false
       };
@@ -332,7 +336,7 @@ class NuovaVitaGame {
     for (let i = 0; i < 36; i++) {
       const isNS = i % 2 === 0;
       const ave = avenues[i % avenues.length];
-      const side = (i % 4 < 2) ? 9.6 : -9.6; // right on top of the raised sidewalk curb!
+      const side = (i % 4 < 2) ? 9.1 : -9.1; // centered cleanly on top of the raised sidewalk curb!
       const along = -240 + ((i * 53) % 480);
       const x = isNS ? (ave + side) : along;
       const z = isNS ? along : (ave + side);
@@ -471,7 +475,7 @@ class NuovaVitaGame {
         const parsed = JSON.parse(jsonStr);
         this.state = { ...this.state, ...parsed };
         this.weather.calendarMinutes = this.state.calendarMinutes || 0;
-        this.weather.setWeather(this.state.weatherState || 'SERENO');
+        this.weather.setWeather(this.state.weatherState || 'SERENO', true);
         this.interiors.clearInterior();
         this.playerVehicle = null;
         this.ui.setDrivingMode(false);
@@ -918,7 +922,17 @@ class NuovaVitaGame {
 
     for (let i = 0; i < this.npcs.length; i++) {
       const n = this.npcs[i];
+      if (n.hitCooldown > 0) n.hitCooldown = Math.max(0, n.hitCooldown - dt);
       if (n.fallen) {
+        if (Math.abs(n.knockVx) > 0.08 || Math.abs(n.knockVz) > 0.08) {
+          const wSlide = this.world.resolveWallCollision(n.x + n.knockVx * dt, n.z + n.knockVz * dt, 0.5);
+          n.x = wSlide.x;
+          n.z = wSlide.z;
+          const decay = Math.exp(-5.5 * dt);
+          n.knockVx *= decay;
+          n.knockVz *= decay;
+          n.rig.root.position.set(n.x, getTerrainHeight(n.x, n.z), n.z);
+        }
         n.rig.animate(dt, 0, false, true);
         n.respawnTimer -= dt;
         if (n.respawnTimer <= 0) {
@@ -928,7 +942,7 @@ class NuovaVitaGame {
             i--;
             continue;
           }
-          n.fallen = false; n.hp = 100; n.x = n.homeX; n.z = n.homeZ; n.state = 'stroll';
+          n.fallen = false; n.hp = 100; n.knockVx = 0; n.knockVz = 0; n.x = n.homeX; n.z = n.homeZ; n.state = 'stroll';
         }
         continue;
       }
@@ -1061,16 +1075,25 @@ class NuovaVitaGame {
       n.x = vRes.x;
       n.z = vRes.z;
 
-      if (vRes.hitVehicle && vRes.impactSpeed > 7.5) {
+      if (vRes.hitVehicle && vRes.impactSpeed > 6.5 && n.hitCooldown <= 0) {
+        const hitV = vRes.hitVehicle;
+        n.hitCooldown = 2.0;
         n.fallen = true;
         n.hp = 0;
         n.respawnTimer = 24;
-        this.sound.playCrash(0.45);
+        // Visible knockback impulse along hitting vehicle motion + noticeable vehicle slowdown
+        n.knockVx = (hitV.vx || 0) * 0.62;
+        n.knockVz = (hitV.vz || 0) * 0.62;
+        hitV.vx *= 0.85;
+        hitV.vz *= 0.85;
+        hitV.speed *= 0.85;
+        this.sound.playCrash(0.5);
         this._triggerCivilianPanic(n.x, n.z, 26);
-        if (vRes.hitVehicle === this.playerVehicle) {
-          this.state.wantedLevel = Math.min(5, this.state.wantedLevel + 1);
-          this.state.reputation = Math.max(-100, this.state.reputation - 4);
-          this.ui.showToast(`Hai investito ${n.name}! Stelle Wanted: ${this.state.wantedLevel} ★`);
+        if (hitV === this.playerVehicle) {
+          const starDelta = n.role === 'police' ? 2 : 1;
+          this.state.wantedLevel = Math.min(5, this.state.wantedLevel + starDelta);
+          this.state.reputation = Math.max(-100, this.state.reputation - (n.role === 'police' ? 6 : 4));
+          this.ui.showToast(`Investito: ${n.name} • Wanted: ${this.state.wantedLevel}/5 ★`);
         }
         continue;
       }
@@ -1087,10 +1110,23 @@ class NuovaVitaGame {
   }
 
   _updateMissionCheck() {
-    if (!this.activeMission || this.interiors.isIndoors()) return;
+    if (this.interiors.isIndoors()) return;
+
+    // Free GPS waypoint completion using planar distance (works smoothly on elevated viaducts too!)
+    if (this.world.gpsTarget && !this.activeMission) {
+      const wp = this.world.gpsTarget;
+      const wpDist = Math.hypot(this.player.x - wp.x, this.player.z - wp.z);
+      if (wpDist < 28) {
+        this.world.setGpsTarget(null);
+        this.sound.playNpcGreet();
+        this.ui.showToast(`📍 Arrivato a destinazione: ${wp.name}`);
+      }
+    }
+
+    if (!this.activeMission) return;
     const m = this.activeMission;
     const dist = Math.hypot(this.player.x - m.x, this.player.z - m.z);
-    if (dist < 9.5) {
+    if (dist < 11.5) {
       this.activeMission = null;
       this.world.setGpsTarget(null);
       if (m.type === 'crime') {
@@ -1118,24 +1154,41 @@ class NuovaVitaGame {
     let targetFov = 62;
     if (this.playerVehicle) {
       const v = this.playerVehicle;
-      if (Math.abs(dx) < 0.0005 && Math.abs(v.speed) > 1.8) {
-        let diff = v.heading - this.cameraYaw;
+      // Only flip chase camera to rear-view after reversing continuously > 0.6s at > 8 km/h
+      if (v.speed < -2.22) {
+        this.reverseCamTimer += dt;
+      } else {
+        this.reverseCamTimer = 0;
+      }
+
+      if (Math.abs(dx) < 0.0005 && Math.abs(v.speed) > 1.0) {
+        const targetYaw = v.heading + (this.reverseCamTimer >= 0.6 ? Math.PI : 0);
+        let diff = targetYaw - this.cameraYaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        this.cameraYaw += diff * Math.min(1, dt * 4.2);
+        this.cameraYaw += diff * (1 - Math.exp(-4.5 * dt));
       }
+
       const camH = v.spec.camH || 2.8;
       const dist = v.spec.camDist || 8.4;
-      this._camTarget.set(v.x, v.y + camH * 0.62, v.z);
+      // Raise camera pivot smoothly on uphill ramps/hills so road crest never blocks the vehicle!
+      const pitchSlope = v.surfacePitch || 0;
+      const uphillLift = pitchSlope > 0.08
+        ? THREE.MathUtils.clamp((pitchSlope - 0.08) * 6.5, 0, 1.35)
+        : 0;
+
+      this._camTarget.set(v.x, v.y + camH * 0.62 + uphillLift * 0.35, v.z);
       this._camDesired.set(
         v.x + Math.sin(this.cameraYaw) * dist * Math.cos(this.cameraPitch),
-        v.y + camH + Math.sin(this.cameraPitch) * dist,
+        v.y + camH + uphillLift + Math.sin(this.cameraPitch) * dist,
         v.z + Math.cos(this.cameraYaw) * dist * Math.cos(this.cameraPitch)
       );
-      const minCamY = getTerrainHeight(this._camDesired.x, this._camDesired.z) + 0.9;
+      // Anti-clipping clearance above ramp/hill geometry
+      const minCamY = getTerrainHeight(this._camDesired.x, this._camDesired.z) + 2.2;
       if (this._camDesired.y < minCamY) this._camDesired.y = minCamY;
       targetFov = 62 + Math.min(9.5, Math.abs(v.speed) * 0.2);
     } else {
+      this.reverseCamTimer = 0;
       const dist = this.interiors.isIndoors() ? 4.2 : 5.4;
       this._camTarget.set(this.player.x, this.player.y + 1.55, this.player.z);
       this._camDesired.set(
@@ -1144,7 +1197,7 @@ class NuovaVitaGame {
         this.player.z + Math.cos(this.cameraYaw) * dist * Math.cos(this.cameraPitch)
       );
       if (!this.interiors.isIndoors()) {
-        const minCamY = getTerrainHeight(this._camDesired.x, this._camDesired.z) + 0.7;
+        const minCamY = getTerrainHeight(this._camDesired.x, this._camDesired.z) + 0.9;
         if (this._camDesired.y < minCamY) this._camDesired.y = minCamY;
       }
     }
@@ -1187,11 +1240,11 @@ class NuovaVitaGame {
     }
 
     const focusPos = this._camTarget.set(this.player.x, this.player.y, this.player.z);
-    const { parts, meta, isNight } = this.weather.update(dt, focusPos, this.interiors.isIndoors());
+    const { parts, meta, isNight, isDark } = this.weather.update(dt, focusPos, this.interiors.isIndoors());
 
-    // Calibrate bloom slightly softer indoors so floors never wash out
+    // Controlled bloom so vehicles, ramps, and lights remain crisp
     if (this.bloomPass) {
-      this.bloomPass.strength = this.interiors.isIndoors() ? 0.22 : 0.46;
+      this.bloomPass.strength = this.interiors.isIndoors() ? 0.16 : 0.25;
     }
 
     this.vehicles.update(
@@ -1200,7 +1253,7 @@ class NuovaVitaGame {
       this.ui.input,
       this.player,
       this.state.wantedLevel,
-      isNight,
+      isDark || isNight,
       this.weather.weather,
       this.weather.wetness,
       this.npcs
@@ -1227,7 +1280,7 @@ class NuovaVitaGame {
       }
     }
 
-    // Procedural Web Audio update (5-speed RPM engine + distance-attenuated sirens muted indoors/menus)
+    // Procedural Web Audio update (5-speed RPM engine + tire screech + balanced distance-attenuated sirens)
     const isIndoors = this.interiors.isIndoors();
     const isUiOpen = this.ui.isModalOpen || this.phone.isOpen;
     const inHosp = isIndoors && (this.interiors.activeBuilding.type === 'hospital' || this.interiors.activeBuilding.type === 'er');
@@ -1236,7 +1289,11 @@ class NuovaVitaGame {
       inVehicle: Boolean(this.playerVehicle),
       speedKmh: this.playerVehicle ? Math.abs(this.playerVehicle.speed) * 3.6 : 0,
       engineRpm: this.playerVehicle ? this.playerVehicle.rpm : 0.2,
+      gear: this.playerVehicle ? this.playerVehicle.gear : 1,
       throttle: this.playerVehicle && this.ui.input.forward ? 1 : 0,
+      isDrifting: Boolean(this.playerVehicle && this.playerVehicle.isDrifting),
+      isBraking: Boolean(this.playerVehicle && this.playerVehicle.braking),
+      slipAngle: this.playerVehicle ? (this.playerVehicle.slipAngle || 0) : 0,
       rainIntensity: meta.rain,
       sirenVolume: sirenInfo.volume,
       sirenType: sirenInfo.type,

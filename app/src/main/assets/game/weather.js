@@ -14,6 +14,11 @@ export const WEATHER_META = {
   NEBBIA: { icon: '🌫', label: 'NEBBIA', rain: 0, fogDensity: 0.0075, sunMult: 0.45, wetness: 0.35 }
 };
 
+export function getWeatherDisplayIcon(weatherKey, hour) {
+  if (weatherKey === 'SERENO' && (hour >= 20 || hour < 6)) return '☾';
+  return (WEATHER_META[weatherKey] || WEATHER_META.SERENO).icon;
+}
+
 export function createWetAsphaltRoughnessMap() {
   const c = document.createElement('canvas');
   c.width = 512;
@@ -49,14 +54,19 @@ export class WeatherCalendarSystem {
     this.onDayChange = onDayChange;
 
     this.calendarMinutes = 0; // 0 => 01/01/2023 13:24
-    this.timeScale = 2.0; // 2 in-game minutes per real second
+    this.timeScale = 0.4; // Natural pacing: 1 in-game minute every 2.5 real seconds
     this.lastDayIndex = 0;
     this.weather = 'SERENO';
+    this.prevWeather = 'SERENO';
+    this.targetWeather = 'SERENO';
+    this.weatherBlend = 1.0;
     this.weatherTimer = 110;
     this.wetness = 0.0;
+    this.nightGlowLevel = 0.0;
     this.lightningFlash = 0;
     this.lightningCooldown = 6;
     this.isNight = false;
+    this.isDark = false;
 
     this.roadMaterials = [];
     this.nightLights = [];
@@ -64,6 +74,7 @@ export class WeatherCalendarSystem {
     this.wetRoughnessMap = createWetAsphaltRoughnessMap();
 
     this._buildSkyAndLights();
+    this._buildStarfield();
     this._buildRainParticles();
   }
 
@@ -71,7 +82,7 @@ export class WeatherCalendarSystem {
     this.roadMaterials.push(mat);
   }
 
-  registerNightEmissive(mat, nightIntensity = 2.2) {
+  registerNightEmissive(mat, nightIntensity = 1.55) {
     this.nightEmissiveMaterials.push({ mat, nightIntensity });
   }
 
@@ -79,13 +90,14 @@ export class WeatherCalendarSystem {
     this.scene.background = new THREE.Color(0x7cc0f0);
     this.scene.fog = new THREE.FogExp2(0x88b4dc, 0.0006);
 
-    // Procedural Sky Dome with dynamic dawn/day/sunset/starry-night shader
-    const skyGeo = new THREE.SphereGeometry(1850, 28, 18);
+    // Procedural Sky Dome with smooth dawn/day/twilight/night gradient (no blocky shader stars)
+    const skyGeo = new THREE.SphereGeometry(1850, 32, 20);
     this.skyUniforms = {
       topColor: { value: new THREE.Color(0x1b4f9c) },
+      midColor: { value: new THREE.Color(0x4b87cc) },
       horizonColor: { value: new THREE.Color(0x9ad1f5) },
       sunDir: { value: new THREE.Vector3(0.4, 0.7, 0.3).normalize() },
-      starOpacity: { value: 0.0 },
+      twilightGlow: { value: 0.0 },
       flashIntensity: { value: 0.0 }
     };
     const skyMat = new THREE.ShaderMaterial({
@@ -102,30 +114,23 @@ export class WeatherCalendarSystem {
       `,
       fragmentShader: `
         uniform vec3 topColor;
+        uniform vec3 midColor;
         uniform vec3 horizonColor;
         uniform vec3 sunDir;
-        uniform float starOpacity;
+        uniform float twilightGlow;
         uniform float flashIntensity;
         varying vec3 vWorldDir;
-        float hash(vec3 p) {
-          p = fract(p * 0.3183099 + 0.1);
-          p *= 17.0;
-          return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-        }
         void main() {
           vec3 dir = normalize(vWorldDir);
-          // Clamp strictly > 0.0 before pow() to avoid GLSL ES pow(0.0, y) => NaN corrupting Bloom!
           float h = clamp(dir.y, 0.0001, 1.0);
-          vec3 col = mix(horizonColor, topColor, pow(h, 0.55));
+          vec3 lowMix = mix(horizonColor, midColor, smoothstep(0.0, 0.28, h));
+          vec3 col = mix(lowMix, topColor, pow(h, 0.62));
           float rawSunDot = dot(dir, normalize(sunDir));
           float sunDot = clamp(rawSunDot, 0.0001, 1.0);
-          col += vec3(1.0, 0.86, 0.62) * pow(sunDot, 22.0) * step(0.02, rawSunDot) * 0.55;
-          if (starOpacity > 0.01 && h > 0.08) {
-            vec3 cell = floor(dir * 190.0);
-            float n = hash(cell);
-            if (n > 0.994) {
-              col += vec3(0.95, 0.97, 1.0) * starOpacity * smoothstep(0.08, 0.35, h);
-            }
+          col += vec3(1.0, 0.84, 0.58) * pow(sunDot, 26.0) * step(0.02, rawSunDot) * 0.45;
+          if (twilightGlow > 0.01) {
+            float horizonBand = exp(-h * 7.5);
+            col += vec3(0.95, 0.42, 0.14) * twilightGlow * horizonBand * (0.35 + 0.65 * pow(sunDot, 3.0));
           }
           col += vec3(0.85, 0.92, 1.0) * flashIntensity;
           gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
@@ -136,7 +141,7 @@ export class WeatherCalendarSystem {
     this.scene.add(this.skyDome);
 
     // Sun & Moon directional lights
-    this.sunLight = new THREE.DirectionalLight(0xfff4df, 2.2);
+    this.sunLight = new THREE.DirectionalLight(0xfff4df, 2.15);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 10;
@@ -150,19 +155,115 @@ export class WeatherCalendarSystem {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.hemiLight = new THREE.HemisphereLight(0x9ad1ff, 0x334155, 0.95);
+    this.hemiLight = new THREE.HemisphereLight(0x9ad1ff, 0x334155, 0.92);
     this.scene.add(this.hemiLight);
 
-    // Visible Sun & Moon orbs (glow with Bloom)
+    // Visible Sun & Moon orbs
     this.sunMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(24, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0xffdf99 })
+      new THREE.SphereGeometry(22, 16, 12),
+      new THREE.MeshBasicMaterial({ color: 0xffdf99, fog: false })
     );
     this.moonMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(16, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0xdce8ff })
+      new THREE.SphereGeometry(15, 16, 12),
+      new THREE.MeshBasicMaterial({ color: 0xdce8ff, fog: false })
     );
     this.scene.add(this.sunMesh, this.moonMesh);
+  }
+
+  _buildStarfield() {
+    const starCount = 1100;
+    const positions = new Float32Array(starCount * 3);
+    const sizes = new Float32Array(starCount);
+    const alphas = new Float32Array(starCount);
+    const colors = new Float32Array(starCount * 3);
+    const radius = 1700;
+
+    let seed = 4219;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    for (let i = 0; i < starCount; i++) {
+      // Uniform upper hemisphere distribution above horizon
+      const u = rand();
+      const v = rand();
+      const theta = u * Math.PI * 2;
+      const y = 0.03 + Math.pow(v, 0.78) * 0.97;
+      const rHoriz = Math.sqrt(Math.max(0, 1 - y * y));
+      positions[i * 3] = Math.cos(theta) * rHoriz * radius;
+      positions[i * 3 + 1] = y * radius;
+      positions[i * 3 + 2] = Math.sin(theta) * rHoriz * radius;
+
+      const bright = rand();
+      sizes[i] = 1.2 + Math.pow(bright, 2.2) * 2.4;
+      alphas[i] = 0.35 + bright * 0.6;
+
+      // Subtle natural starlight tints (blue-white, pure white, warm pale gold)
+      const tintRoll = rand();
+      if (tintRoll < 0.25) {
+        colors[i * 3] = 0.80; colors[i * 3 + 1] = 0.90; colors[i * 3 + 2] = 1.0;
+      } else if (tintRoll < 0.45) {
+        colors[i * 3] = 1.0; colors[i * 3 + 1] = 0.94; colors[i * 3 + 2] = 0.82;
+      } else {
+        colors[i * 3] = 0.96; colors[i * 3 + 1] = 0.98; colors[i * 3 + 2] = 1.0;
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+    geo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+
+    this.starUniforms = {
+      uOpacity: { value: 0.0 },
+      uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 1.75) }
+    };
+
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: this.starUniforms,
+      vertexShader: `
+        attribute float aSize;
+        attribute float aAlpha;
+        attribute vec3 aColor;
+        uniform float uPixelRatio;
+        varying float vAlpha;
+        varying float vElev;
+        varying vec3 vColor;
+        void main() {
+          vAlpha = aAlpha;
+          vElev = normalize(position).y;
+          vColor = aColor;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = clamp(aSize * uPixelRatio, 1.0, 4.5);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        uniform float uOpacity;
+        varying float vAlpha;
+        varying float vElev;
+        varying vec3 vColor;
+        void main() {
+          float dist = length(gl_PointCoord - vec2(0.5));
+          if (dist > 0.5) discard;
+          float soft = smoothstep(0.5, 0.06, dist);
+          float horizonFade = smoothstep(0.04, 0.28, vElev);
+          float alpha = soft * vAlpha * horizonFade * uOpacity;
+          if (alpha < 0.01) discard;
+          gl_FragColor = vec4(vColor, alpha);
+        }
+      `
+    });
+
+    this.starfield = new THREE.Points(geo, mat);
+    this.starfield.frustumCulled = false;
+    this.starfield.visible = false;
+    this.scene.add(this.starfield);
   }
 
   _buildRainParticles() {
@@ -213,9 +314,19 @@ export class WeatherCalendarSystem {
     };
   }
 
-  setWeather(state) {
+  setWeather(state, instant = false) {
     if (WEATHER_META[state]) {
-      this.weather = state;
+      if (instant || this.weather === state) {
+        this.prevWeather = state;
+        this.targetWeather = state;
+        this.weather = state;
+        this.weatherBlend = 1.0;
+      } else {
+        this.prevWeather = this.weather;
+        this.targetWeather = state;
+        this.weather = state;
+        this.weatherBlend = 0.0;
+      }
       this.weatherTimer = 140;
     }
   }
@@ -243,18 +354,48 @@ export class WeatherCalendarSystem {
     const parts = this.getDateParts();
     const h = parts.hourFloat;
 
-    // Auto-cycle weather periodically
+    // Auto-cycle weather periodically with smooth 4.0s transition
     this.weatherTimer -= dt;
     if (this.weatherTimer <= 0) {
-      this.weatherTimer = 95 + Math.random() * 110;
+      this.weatherTimer = 105 + Math.random() * 115;
       const roll = Math.random();
-      this.weather = roll < 0.42 ? 'SERENO' : roll < 0.64 ? 'NUVOLOSO' : roll < 0.80 ? 'PIOGGIA' : roll < 0.91 ? 'TEMPORALE' : 'NEBBIA';
+      const nextW = roll < 0.44 ? 'SERENO' : roll < 0.66 ? 'NUVOLOSO' : roll < 0.82 ? 'PIOGGIA' : roll < 0.92 ? 'TEMPORALE' : 'NEBBIA';
+      this.setWeather(nextW, false);
     }
 
-    const meta = WEATHER_META[this.weather] || WEATHER_META.SERENO;
+    // Smooth 4.0-second weather interpolation (eliminates abrupt sky/light flashes!)
+    if (this.weatherBlend < 1.0) {
+      this.weatherBlend = Math.min(1.0, this.weatherBlend + dt / 4.0);
+    }
+    const wb = this.weatherBlend * this.weatherBlend * (3 - 2 * this.weatherBlend);
+    const prevMeta = WEATHER_META[this.prevWeather] || WEATHER_META.SERENO;
+    const nextMeta = WEATHER_META[this.targetWeather] || WEATHER_META.SERENO;
+    const blendedRain = THREE.MathUtils.lerp(prevMeta.rain, nextMeta.rain, wb);
+    const blendedFogDensity = THREE.MathUtils.lerp(prevMeta.fogDensity, nextMeta.fogDensity, wb);
+    const blendedSunMult = THREE.MathUtils.lerp(prevMeta.sunMult, nextMeta.sunMult, wb);
+    const blendedWetness = THREE.MathUtils.lerp(prevMeta.wetness, nextMeta.wetness, wb);
+    const fogTintWeight = THREE.MathUtils.lerp(
+      this.prevWeather === 'NEBBIA' ? 1 : 0,
+      this.targetWeather === 'NEBBIA' ? 1 : 0,
+      wb
+    );
+    const clearStarWeight = THREE.MathUtils.lerp(
+      this.prevWeather === 'SERENO' ? 1.0 : this.prevWeather === 'NUVOLOSO' ? 0.30 : 0.08,
+      this.targetWeather === 'SERENO' ? 1.0 : this.targetWeather === 'NUVOLOSO' ? 0.30 : 0.08,
+      wb
+    );
 
-    // Sky dome follows player
+    const meta = {
+      ...nextMeta,
+      rain: blendedRain,
+      fogDensity: blendedFogDensity,
+      sunMult: blendedSunMult,
+      wetness: blendedWetness
+    };
+
+    // Sky dome & starfield follow player
     this.skyDome.position.copy(focusPos);
+    if (this.starfield) this.starfield.position.copy(focusPos);
 
     // Sun angle
     const angle = ((h - 6) / 24) * Math.PI * 2;
@@ -263,55 +404,73 @@ export class WeatherCalendarSystem {
     const sunZ = 0.32;
     this.skyUniforms.sunDir.value.set(sunX, sunY, sunZ).normalize();
 
-    this.sunMesh.position.set(focusPos.x + sunX * 950, Math.max(-200, sunY * 950), focusPos.z + sunZ * 950);
-    this.moonMesh.position.set(focusPos.x - sunX * 950, Math.max(-200, -sunY * 950), focusPos.z - sunZ * 950);
-    this.sunMesh.visible = sunY > -0.08;
+    this.sunMesh.position.set(focusPos.x + sunX * 950, Math.max(-220, sunY * 950), focusPos.z + sunZ * 950);
+    this.moonMesh.position.set(focusPos.x - sunX * 950, Math.max(-220, -sunY * 950), focusPos.z - sunZ * 950);
+    this.sunMesh.visible = sunY > -0.06;
     this.moonMesh.visible = sunY < 0.08;
 
-    // Day/Dawn/Sunset/Night color palette
-    const dayFactor = THREE.MathUtils.clamp((sunY + 0.12) / 0.45, 0, 1);
-    const twilightFactor = Math.exp(-Math.pow(sunY / 0.18, 2));
-    this.isNight = h >= 19.5 || h < 6.0;
+    // Day / Golden Twilight (18:30-20:15 & dawn 5:15-6:45) / Deep Night palette
+    const dayFactor = THREE.MathUtils.clamp((sunY + 0.14) / 0.46, 0, 1);
+    const sunsetPeak = Math.exp(-Math.pow((h - 19.25) / 0.85, 2));
+    const dawnPeak = Math.exp(-Math.pow((h - 6.0) / 0.75, 2));
+    const twilightFactor = Math.max(sunsetPeak, dawnPeak, Math.exp(-Math.pow(sunY / 0.16, 2)) * 0.7);
+    this.isNight = h >= 20.0 || h < 6.0;
+    this.isDark = h >= 19.2 || h < 6.3;
 
     const topCol = new THREE.Color().setRGB(
-      THREE.MathUtils.lerp(0.02, 0.11, dayFactor) * meta.sunMult,
-      THREE.MathUtils.lerp(0.04, 0.34, dayFactor) * meta.sunMult,
-      THREE.MathUtils.lerp(0.11, 0.68, dayFactor) * meta.sunMult
+      THREE.MathUtils.lerp(0.015, 0.11, dayFactor) * blendedSunMult + twilightFactor * 0.04,
+      THREE.MathUtils.lerp(0.032, 0.33, dayFactor) * blendedSunMult + twilightFactor * 0.03,
+      THREE.MathUtils.lerp(0.095, 0.66, dayFactor) * blendedSunMult + twilightFactor * 0.12
+    );
+    const midCol = new THREE.Color().setRGB(
+      THREE.MathUtils.lerp(0.035, 0.30, dayFactor) * blendedSunMult + twilightFactor * 0.28,
+      THREE.MathUtils.lerp(0.06, 0.54, dayFactor) * blendedSunMult + twilightFactor * 0.12,
+      THREE.MathUtils.lerp(0.14, 0.80, dayFactor) * blendedSunMult + twilightFactor * 0.14
     );
     const horCol = new THREE.Color().setRGB(
-      THREE.MathUtils.lerp(0.05, 0.58, dayFactor) * meta.sunMult + twilightFactor * 0.45,
-      THREE.MathUtils.lerp(0.08, 0.76, dayFactor) * meta.sunMult + twilightFactor * 0.18,
-      THREE.MathUtils.lerp(0.16, 0.92, dayFactor) * meta.sunMult
+      THREE.MathUtils.lerp(0.045, 0.58, dayFactor) * blendedSunMult + twilightFactor * 0.46,
+      THREE.MathUtils.lerp(0.072, 0.76, dayFactor) * blendedSunMult + twilightFactor * 0.20,
+      THREE.MathUtils.lerp(0.145, 0.92, dayFactor) * blendedSunMult + twilightFactor * 0.06
     );
-    if (this.weather === 'NEBBIA') {
-      horCol.lerp(new THREE.Color(0x94a3b8), 0.55);
-      topCol.lerp(new THREE.Color(0x64748b), 0.55);
+    if (fogTintWeight > 0.005) {
+      const fogHor = new THREE.Color(this.isDark ? 0x263244 : 0x94a3b8);
+      const fogTop = new THREE.Color(this.isDark ? 0x182233 : 0x64748b);
+      horCol.lerp(fogHor, 0.55 * fogTintWeight);
+      midCol.lerp(fogTop, 0.52 * fogTintWeight);
+      topCol.lerp(fogTop, 0.55 * fogTintWeight);
     }
 
     this.skyUniforms.topColor.value.copy(topCol);
+    this.skyUniforms.midColor.value.copy(midCol);
     this.skyUniforms.horizonColor.value.copy(horCol);
-    this.skyUniforms.starOpacity.value = THREE.MathUtils.clamp(1.0 - dayFactor * 2.2, 0, 1) * (this.weather === 'SERENO' ? 1.0 : 0.25);
+    this.skyUniforms.twilightGlow.value = twilightFactor * Math.max(0.25, blendedSunMult);
+
+    const starOp = THREE.MathUtils.clamp(1.0 - dayFactor * 2.4, 0, 1) * clearStarWeight;
+    if (this.starfield) {
+      this.starUniforms.uOpacity.value = starOp;
+      this.starfield.visible = !isIndoors && starOp > 0.02;
+    }
 
     if (this.scene.background && this.scene.background.isColor) {
       this.scene.background.copy(horCol);
     }
     this.scene.fog.color.copy(horCol);
-    this.scene.fog.density = isIndoors ? 0.00025 : meta.fogDensity;
+    this.scene.fog.density = isIndoors ? 0.00025 : blendedFogDensity;
 
     // Sun / Moon shadows follow player
     const lightDirY = sunY > 0.05 ? sunY : Math.max(0.28, -sunY);
     const lightDirX = sunY > 0.05 ? sunX : -sunX;
     this.sunLight.position.set(focusPos.x + lightDirX * 140, lightDirY * 140 + 25, focusPos.z + sunZ * 95);
     this.sunLight.target.position.set(focusPos.x, focusPos.y, focusPos.z);
-    this.sunLight.color.setHex(sunY > 0.05 ? (twilightFactor > 0.5 ? 0xffb36b : 0xfff5e4) : 0x8bb6ff);
-    this.sunLight.intensity = (sunY > 0.05 ? THREE.MathUtils.lerp(0.6, 2.3, dayFactor) : 0.68) * meta.sunMult + this.lightningFlash * 3.8;
-    this.hemiLight.intensity = (THREE.MathUtils.lerp(0.32, 0.95, dayFactor)) * meta.sunMult + this.lightningFlash * 1.4;
+    this.sunLight.color.setHex(sunY > 0.05 ? (twilightFactor > 0.45 ? 0xffae63 : 0xfff5e4) : 0x8bb6ff);
+    this.sunLight.intensity = (sunY > 0.05 ? THREE.MathUtils.lerp(0.55, 2.2, dayFactor) : 0.62) * blendedSunMult + this.lightningFlash * 3.4;
+    this.hemiLight.intensity = (THREE.MathUtils.lerp(0.30, 0.92, dayFactor)) * blendedSunMult + this.lightningFlash * 1.2;
 
     // Lightning during TEMPORALE
-    if (this.weather === 'TEMPORALE') {
+    if (this.weather === 'TEMPORALE' && this.weatherBlend > 0.45) {
       this.lightningCooldown -= dt;
       if (this.lightningCooldown <= 0) {
-        this.lightningFlash = 1.0;
+        this.lightningFlash = 0.85;
         this.lightningCooldown = 5 + Math.random() * 9;
         this.sound?.playThunder(0.45 + Math.random() * 1.1);
       }
@@ -320,7 +479,7 @@ export class WeatherCalendarSystem {
     this.skyUniforms.flashIntensity.value = this.lightningFlash;
 
     // Wet reflective asphalt transition
-    this.wetness += (meta.wetness - this.wetness) * Math.min(1, dt * 0.45);
+    this.wetness += (blendedWetness - this.wetness) * Math.min(1, dt * 0.45);
     for (let i = 0; i < this.roadMaterials.length; i++) {
       const m = this.roadMaterials[i];
       if (this.wetness > 0.15) {
@@ -329,31 +488,33 @@ export class WeatherCalendarSystem {
           m.needsUpdate = true;
         }
         m.roughness = THREE.MathUtils.lerp(0.88, 0.22, this.wetness);
-        m.metalness = THREE.MathUtils.lerp(0.06, 0.42, this.wetness);
+        m.metalness = THREE.MathUtils.lerp(0.04, 0.38, this.wetness);
       } else {
         if (m.roughnessMap !== null) {
           m.roughnessMap = null;
           m.needsUpdate = true;
         }
         m.roughness = 0.88;
-        m.metalness = 0.06;
+        m.metalness = 0.04;
       }
     }
 
-    // Automatic lights & windows at dusk/night
-    const nightGlow = this.isNight || this.weather === 'TEMPORALE' ? 1.0 : 0.0;
+    // Smoothly ramp automatic lights & windows at dusk/night/storm
+    const targetNightGlow = (this.isDark || blendedRain > 0.6) ? 1.0 : 0.0;
+    this.nightGlowLevel += (targetNightGlow - this.nightGlowLevel) * Math.min(1, dt * 1.2);
     for (let i = 0; i < this.nightEmissiveMaterials.length; i++) {
       const item = this.nightEmissiveMaterials[i];
-      item.mat.emissiveIntensity = nightGlow * item.nightIntensity;
+      item.mat.emissiveIntensity = this.nightGlowLevel * Math.min(1.6, item.nightIntensity);
     }
 
     // Rain particle movement
-    const showRain = meta.rain > 0 && !isIndoors;
+    const showRain = blendedRain > 0.04 && !isIndoors;
     this.rainPoints.visible = showRain;
     if (showRain) {
+      this.rainPoints.material.opacity = Math.min(0.68, blendedRain * 0.68);
       this.rainPoints.position.set(focusPos.x, focusPos.y, focusPos.z);
       const arr = this.rainPoints.geometry.attributes.position.array;
-      const fallSpeed = (28 + meta.rain * 18) * dt;
+      const fallSpeed = (28 + blendedRain * 18) * dt;
       for (let i = 1; i < arr.length; i += 3) {
         arr[i] -= fallSpeed;
         if (arr[i] < -2) arr[i] = 43;
@@ -361,6 +522,6 @@ export class WeatherCalendarSystem {
       this.rainPoints.geometry.attributes.position.needsUpdate = true;
     }
 
-    return { parts, meta, isNight: this.isNight };
+    return { parts, meta, isNight: this.isNight, isDark: this.isDark };
   }
 }

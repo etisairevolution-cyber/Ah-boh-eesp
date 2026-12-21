@@ -70,6 +70,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.viewmodel.GameViewModel
 import com.example.viewmodel.SaveBadgeState
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 
@@ -146,6 +147,23 @@ fun GameHostScreen(
     var showPauseOverlay by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webReady by remember { mutableStateOf(false) }
+    var showSaveBadge by remember { mutableStateOf(false) }
+
+    LaunchedEffect(syncBadge) {
+        when (syncBadge) {
+            SaveBadgeState.SAVING, SaveBadgeState.ERROR -> {
+                showSaveBadge = true
+            }
+            SaveBadgeState.SAVED -> {
+                showSaveBadge = true
+                delay(2000L)
+                showSaveBadge = false
+            }
+            SaveBadgeState.IDLE -> {
+                showSaveBadge = false
+            }
+        }
+    }
 
     BackHandler(enabled = true) {
         showPauseOverlay = !showPauseOverlay
@@ -252,49 +270,55 @@ fun GameHostScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+            AnimatedVisibility(
+                visible = showSaveBadge,
+                enter = fadeIn(),
+                exit = fadeOut()
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                 ) {
-                    val (icon, tint, label) = when (syncBadge) {
-                        SaveBadgeState.SAVING -> Triple(
-                            Icons.Filled.Save,
-                            MaterialTheme.colorScheme.secondary,
-                            stringResource(R.string.local_saving)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val (icon, tint, label) = when (syncBadge) {
+                            SaveBadgeState.SAVING -> Triple(
+                                Icons.Filled.Save,
+                                MaterialTheme.colorScheme.secondary,
+                                stringResource(R.string.local_saving)
+                            )
+                            SaveBadgeState.SAVED -> Triple(
+                                Icons.Filled.CheckCircle,
+                                MaterialTheme.colorScheme.tertiary,
+                                stringResource(R.string.local_saved)
+                            )
+                            SaveBadgeState.ERROR -> Triple(
+                                Icons.Filled.ErrorOutline,
+                                MaterialTheme.colorScheme.error,
+                                stringResource(R.string.local_error)
+                            )
+                            SaveBadgeState.IDLE -> Triple(
+                                Icons.Filled.Save,
+                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                stringResource(R.string.local_ready)
+                            )
+                        }
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            tint = tint,
+                            modifier = Modifier.size(16.dp)
                         )
-                        SaveBadgeState.SAVED -> Triple(
-                            Icons.Filled.CheckCircle,
-                            MaterialTheme.colorScheme.tertiary,
-                            stringResource(R.string.local_saved)
-                        )
-                        SaveBadgeState.ERROR -> Triple(
-                            Icons.Filled.ErrorOutline,
-                            MaterialTheme.colorScheme.error,
-                            stringResource(R.string.local_error)
-                        )
-                        SaveBadgeState.IDLE -> Triple(
-                            Icons.Filled.Save,
-                            MaterialTheme.colorScheme.onSurfaceVariant,
-                            stringResource(R.string.local_ready)
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = label,
-                        tint = tint,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
                 }
             }
 

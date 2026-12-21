@@ -11,6 +11,8 @@ export class SoundEngine {
     this.engineFilter = null;
     this.engineGain = null;
     this.roadNoiseGain = null;
+    this.tireScreechFilter = null;
+    this.tireScreechGain = null;
     this.rainNode = null;
     this.rainGain = null;
     this.sirenOsc = null;
@@ -54,7 +56,7 @@ export class SoundEngine {
     this.engineHarm.type = 'sawtooth';
     this.engineHarm.frequency.value = 92;
     const harmMix = this.ctx.createGain();
-    harmMix.gain.value = 0.24;
+    harmMix.gain.value = 0.35;
 
     this.engineSub = this.ctx.createOscillator();
     this.engineSub.type = 'sine';
@@ -96,6 +98,21 @@ export class SoundEngine {
     this.roadNoiseGain.connect(this.master);
     roadNode.start();
 
+    // 2b. Continuous bandpass tire screech loop for drifts & hard braking
+    const screechNode = this.ctx.createBufferSource();
+    screechNode.buffer = noiseBuf;
+    screechNode.loop = true;
+    this.tireScreechFilter = this.ctx.createBiquadFilter();
+    this.tireScreechFilter.type = 'bandpass';
+    this.tireScreechFilter.frequency.value = 1120;
+    this.tireScreechFilter.Q.value = 3.2;
+    this.tireScreechGain = this.ctx.createGain();
+    this.tireScreechGain.gain.value = 0.0;
+    screechNode.connect(this.tireScreechFilter);
+    this.tireScreechFilter.connect(this.tireScreechGain);
+    this.tireScreechGain.connect(this.master);
+    screechNode.start();
+
     // 3. Rain ambience loop
     this.rainNode = this.ctx.createBufferSource();
     this.rainNode.buffer = noiseBuf;
@@ -130,7 +147,11 @@ export class SoundEngine {
     inVehicle = false,
     speedKmh = 0,
     engineRpm = 0.2,
+    gear = 1,
     throttle = 0,
+    isDrifting = false,
+    isBraking = false,
+    slipAngle = 0,
     rainIntensity = 0,
     sirenVolume = 0,
     sirenType = 'police',
@@ -142,26 +163,40 @@ export class SoundEngine {
     const now = this.ctx.currentTime;
     this.crashCd = Math.max(0, this.crashCd - dt);
 
-    // 1. Multi-harmonic RPM engine with smooth idle purr + load-sensitive filter
+    // 1. Multi-harmonic RPM + Gear-linked engine (clear and present over siren!)
     if (inVehicle && !isUiOpen) {
       const rpmNorm = Math.max(0.14, Math.min(1.0, engineRpm));
-      const fundFreq = 38 + rpmNorm * 88;
-      this.engineFund.frequency.setTargetAtTime(fundFreq, now, 0.06);
-      this.engineHarm.frequency.setTargetAtTime(fundFreq * 2.01, now, 0.06);
-      this.engineSub.frequency.setTargetAtTime(fundFreq * 0.5, now, 0.08);
+      const gearNum = gear === 'R' ? 1 : Math.max(1, Math.min(5, Number(gear) || 1));
+      const fundFreq = 42 + rpmNorm * 95 + (gearNum - 1) * 4;
+      this.engineFund.frequency.setTargetAtTime(fundFreq, now, 0.055);
+      this.engineHarm.frequency.setTargetAtTime(fundFreq * 2.02, now, 0.055);
+      this.engineSub.frequency.setTargetAtTime(fundFreq * 0.5, now, 0.07);
 
-      const cutoff = 165 + rpmNorm * 420 + (throttle > 0 ? 140 : 0);
-      this.engineFilter.frequency.setTargetAtTime(cutoff, now, 0.07);
+      const cutoff = 180 + rpmNorm * 620 + (throttle > 0 ? 110 : 0);
+      this.engineFilter.frequency.setTargetAtTime(cutoff, now, 0.065);
 
-      const vol = 0.09 + rpmNorm * 0.085 + (throttle > 0 ? 0.035 : 0);
-      this.engineGain.gain.setTargetAtTime(vol, now, 0.08);
+      const vol = 0.14 + rpmNorm * 0.095 + (throttle > 0 ? 0.04 : 0);
+      this.engineGain.gain.setTargetAtTime(vol, now, 0.075);
 
       // Subtle tire + air whoosh above 25 km/h
-      const roadVol = Math.max(0, Math.min(0.08, (Math.abs(speedKmh) - 22) * 0.00075));
+      const roadVol = Math.max(0, Math.min(0.085, (Math.abs(speedKmh) - 22) * 0.00075));
       this.roadNoiseGain.gain.setTargetAtTime(roadVol, now, 0.14);
+
+      // Continuous bandpass white-noise tire screech during drift, high slip, or hard braking
+      const absKmh = Math.abs(speedKmh);
+      const screechActive = (isDrifting && absKmh > 18) || (isBraking && absKmh > 26) || (slipAngle > 0.18 && absKmh > 20);
+      if (screechActive && this.tireScreechGain) {
+        const intensity = Math.min(1.0, (isDrifting ? 0.85 : 0) + (isBraking ? 0.6 : 0) + slipAngle * 1.4);
+        const screechFreq = 950 + Math.min(400, absKmh * 2.4 + intensity * 140);
+        this.tireScreechFilter.frequency.setTargetAtTime(screechFreq, now, 0.05);
+        this.tireScreechGain.gain.setTargetAtTime(0.085 + intensity * 0.055, now, 0.04);
+      } else if (this.tireScreechGain) {
+        this.tireScreechGain.gain.setTargetAtTime(0.0, now, 0.07);
+      }
     } else {
       this.engineGain.gain.setTargetAtTime(0.0, now, 0.12);
       this.roadNoiseGain.gain.setTargetAtTime(0.0, now, 0.12);
+      if (this.tireScreechGain) this.tireScreechGain.gain.setTargetAtTime(0.0, now, 0.08);
     }
 
     // 2. Rain ambience (muted/soft indoors)
@@ -169,16 +204,16 @@ export class SoundEngine {
     this.rainGain.gain.setTargetAtTime(effectiveRain, now, 0.35);
 
     // 3. Context-aware Police / Ambulance siren:
-    // Completely silenced when modals/smartphone are open; silent indoors; distance-attenuated outdoors
+    // Balanced behind engine sound so continuous driving never fatigues the ear
     const effectiveSiren = (isUiOpen || isIndoors) ? 0 : Math.max(0, Math.min(1, sirenVolume));
     if (effectiveSiren > 0.01) {
-      this.sirenPhase += dt * (sirenType === 'ambulance' ? 2.2 : 2.9);
+      this.sirenPhase += dt * (sirenType === 'ambulance' ? 2.2 : 2.8);
       const tone = sirenType === 'ambulance'
         ? (Math.sin(this.sirenPhase) > 0 ? 640 : 510)
-        : (580 + Math.sin(this.sirenPhase * 1.9) * 190);
+        : (575 + Math.sin(this.sirenPhase * 1.85) * 180);
       this.sirenOsc.frequency.setTargetAtTime(tone, now, 0.045);
-      this.sirenFilter.frequency.setTargetAtTime(900 + effectiveSiren * 950, now, 0.08);
-      this.sirenGain.gain.setTargetAtTime(0.085 * effectiveSiren, now, 0.09);
+      this.sirenFilter.frequency.setTargetAtTime(1750 + effectiveSiren * 400, now, 0.08);
+      this.sirenGain.gain.setTargetAtTime(0.095 * effectiveSiren, now, 0.09);
     } else {
       this.sirenGain.gain.setTargetAtTime(0.0, now, 0.08);
     }
@@ -199,18 +234,18 @@ export class SoundEngine {
     const now = this.ctx.currentTime;
     const clamped = Math.max(0.15, Math.min(1.0, intensity));
 
-    // Low metallic thud
+    // Punchy 75-110 Hz low-end impact thud (120 ms)
     const osc = this.ctx.createOscillator();
     const og = this.ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(125 + clamped * 45, now);
-    osc.frequency.exponentialRampToValueAtTime(34, now + 0.18);
-    og.gain.setValueAtTime(0.32 * clamped, now);
-    og.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    osc.frequency.setValueAtTime(82 + clamped * 28, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.125);
+    og.gain.setValueAtTime(0.38 * clamped, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
     osc.connect(og);
     og.connect(this.master);
     osc.start(now);
-    osc.stop(now + 0.22);
+    osc.stop(now + 0.15);
 
     // Metallic crunch burst
     const dur = 0.14 + clamped * 0.12;

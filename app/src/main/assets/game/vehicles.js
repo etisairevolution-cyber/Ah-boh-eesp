@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getTerrainHeight, getTerrainNormal } from './world.js';
+import { getSurfaceHeight, getTerrainHeight } from './world.js';
 
 // High-Poly Vehicle & Aircraft specifications with realistic physical parameters
 const VEHICLE_SPECS = {
@@ -77,10 +77,50 @@ const _caliperMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, metalness:
 const _glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0f172a, metalness: 0.22, roughness: 0.06, clearcoat: 1.0, transparent: true, opacity: 0.58 });
 const _bumperMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.48, roughness: 0.45 });
 const _chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.92, roughness: 0.14 });
-const _headlightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff3c4, emissiveIntensity: 2.2 });
-const _coneGeo = new THREE.ConeGeometry(1.75, 9.5, 14, 1, true);
-_coneGeo.rotateX(-Math.PI / 2);
-const _coneMat = new THREE.MeshBasicMaterial({ color: 0xfff4d2, transparent: true, opacity: 0.065, side: THREE.DoubleSide, depthWrite: false });
+const _headlightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff3c4, emissiveIntensity: 1.35 });
+// Cone tip at +Z (headlight lens), wide beam opening strictly forward toward -Z!
+const _coneGeo = new THREE.ConeGeometry(1.55, 8.2, 14, 1, true);
+_coneGeo.rotateX(Math.PI / 2);
+const _coneMat = new THREE.MeshBasicMaterial({ color: 0xfff4d2, transparent: true, opacity: 0.055, side: THREE.DoubleSide, depthWrite: false });
+
+// Soft radial ground contact shadow texture shared across all vehicles
+function createContactShadowTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 12, 64, 64, 62);
+  g.addColorStop(0, 'rgba(0,0,0,0.88)');
+  g.addColorStop(0.55, 'rgba(0,0,0,0.52)');
+  g.addColorStop(1, 'rgba(0,0,0,0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  return tex;
+}
+const _contactShadowMat = new THREE.MeshBasicMaterial({
+  map: createContactShadowTexture(),
+  transparent: true,
+  opacity: 0.56,
+  depthWrite: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -1
+});
+
+// Soft radial tire drift smoke texture
+function createSmokeTexture() {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+  g.addColorStop(0, 'rgba(226,232,240,0.85)');
+  g.addColorStop(0.5, 'rgba(203,213,225,0.45)');
+  g.addColorStop(1, 'rgba(203,213,225,0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+const _smokeTex = createSmokeTexture();
 
 function createHighPolyWheel() {
   const wg = new THREE.Group();
@@ -334,53 +374,63 @@ export function buildSculptedVehicleMesh(type, overrideColor = null) {
     bodyGroup.add(exh);
   }
 
-  // Per-vehicle brake taillight material
+  // Per-vehicle brake taillight material (controlled emissive so bloom never washes out chassis)
   const taillightMat = new THREE.MeshStandardMaterial({
     color: 0xdc2626,
-    emissive: 0xff1e1e,
-    emissiveIntensity: 0.8
+    emissive: 0xff2438,
+    emissiveIntensity: 0.4
   });
 
   const cones = [];
   for (const sx of [-spec.width * 0.34, spec.width * 0.34]) {
     const hl = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.16, 0.12), _headlightMat);
-    hl.position.set(sx, 0.72, frontZ - 0.02);
+    hl.position.set(sx, 0.68, frontZ - 0.02);
     bodyGroup.add(hl);
 
     const cone = new THREE.Mesh(_coneGeo, _coneMat);
-    cone.position.set(sx, 0.62, frontZ - 4.9);
+    cone.position.set(sx, 0.56, frontZ - 4.15);
+    cone.rotation.x = -0.04;
     cone.visible = false;
     bodyGroup.add(cone);
     cones.push(cone);
 
-    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.16, 0.12), taillightMat);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.17, 0.12), taillightMat);
     tl.position.set(sx, 0.74, rearZ + 0.02);
     bodyGroup.add(tl);
   }
 
-  // Emergency roof lightbar (Police / Ambulance)
+  // Emergency roof lightbar (Police / Ambulance — crisp red #ff2438 & blue #1e78ff, capped emissive!)
   let strobes = null;
   if (spec.emergency) {
     const barY = spec.emergency === 'ambulance' ? 2.38 : 1.68;
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.12, 0.3), _bumperMat);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.12, 0.3), _bumperMat);
     bar.position.set(0, barY, -0.1);
-    const matL = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 3.0 });
+    const matL = new THREE.MeshStandardMaterial({ color: 0x1e78ff, emissive: 0x1e78ff, emissiveIntensity: 1.5 });
     const matR = new THREE.MeshStandardMaterial({
-      color: spec.emergency === 'police' ? 0xef4444 : 0xffffff,
-      emissive: spec.emergency === 'police' ? 0xff2222 : 0x38bdf8,
-      emissiveIntensity: 3.0
+      color: spec.emergency === 'police' ? 0xff2438 : 0xffffff,
+      emissive: spec.emergency === 'police' ? 0xff2438 : 0x1e78ff,
+      emissiveIntensity: 1.5
     });
-    const lightL = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.24), matL);
-    lightL.position.set(-0.34, barY + 0.08, -0.1);
-    const lightR = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.24), matR);
-    lightR.position.set(0.34, barY + 0.08, -0.1);
+    const lightL = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.19, 0.24), matL);
+    lightL.position.set(-0.35, barY + 0.09, -0.1);
+    const lightR = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.19, 0.24), matR);
+    lightR.position.set(0.35, barY + 0.09, -0.1);
     bodyGroup.add(bar, lightL, lightR);
     strobes = { matL, matR };
   }
 
-  // 4 High-Poly wheels with sculpted arches & steering pivots
+  // Ground contact shadow quad directly beneath vehicle base (anchors car visually to asphalt & grass)
+  const contactShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(spec.width * 1.24, spec.length * 1.12),
+    _contactShadowMat
+  );
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.position.y = 0.045;
+  root.add(contactShadow);
+
+  // 4 High-Poly wheels positioned flush/visible outside sculpted arches with active steering pivots
   const wheelZ = spec.length * 0.31;
-  const wheelX = spec.width * 0.48;
+  const wheelX = spec.width * 0.51;
   const wheelY = 0.43;
   const wheels = [];
   const frontPivots = [];
@@ -403,9 +453,10 @@ export function buildSculptedVehicleMesh(type, overrideColor = null) {
   return { root, bodyGroup, wheels, frontPivots, cones, strobes, taillightMat, driverMesh, spec };
 }
 
-// High-Poly Articulated Humanoid Rig (sculpted shoulders, neck, hair/hat, collar, utility belt, joints)
+// High-Poly Articulated Humanoid Rig scaled to realistic ~1.75m relative to vehicle roofs
 export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a, skinColor = 0xf1c27d, hatColor = null, role = 'civilian', hasBackpack = false } = {}) {
   const root = new THREE.Group();
+  root.scale.setScalar(0.91);
   const pelvis = new THREE.Group();
   pelvis.position.y = 0.94;
   root.add(pelvis);
@@ -596,17 +647,28 @@ export class VehicleManager {
     this.skidIndex = 0;
     this.sparks = [];
     this.sparkIndex = 0;
+    this.smokePuffs = [];
+    this.smokeIndex = 0;
     this.lastImpactIntensity = 0;
 
     this._initSkidPool();
     this._initSparkPool();
+    this._initSmokePool();
     this._spawnInitialFleet();
   }
 
   _initSkidPool() {
     const geo = new THREE.PlaneGeometry(0.32, 0.95);
     geo.rotateX(-Math.PI / 2);
-    const mat = new THREE.MeshBasicMaterial({ color: 0x0a0a0a, transparent: true, opacity: 0.42, depthWrite: false });
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x0a0a0a,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2
+    });
     for (let i = 0; i < 160; i++) {
       const m = new THREE.Mesh(geo, mat);
       m.visible = false;
@@ -626,6 +688,44 @@ export class VehicleManager {
     }
   }
 
+  _initSmokePool() {
+    for (let i = 0; i < 48; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: _smokeTex,
+        color: 0xdbe3ed,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false
+      });
+      const spr = new THREE.Sprite(mat);
+      spr.visible = false;
+      this.scene.add(spr);
+      this.smokePuffs.push({ spr, mat, vx: 0, vy: 0, vz: 0, ttl: 0, maxTtl: 0.55, size: 0.55 });
+    }
+  }
+
+  _emitTireSmoke(v) {
+    const rearZ = v.spec.length * 0.33;
+    const wheelX = v.spec.width * 0.48;
+    const sinH = Math.sin(v.heading), cosH = Math.cos(v.heading);
+    for (const sx of [-wheelX, wheelX]) {
+      const p = this.smokePuffs[this.smokeIndex];
+      this.smokeIndex = (this.smokeIndex + 1) % this.smokePuffs.length;
+      const wx = v.x + sx * cosH + rearZ * sinH;
+      const wz = v.z - sx * sinH + rearZ * cosH;
+      p.spr.position.set(wx, v.y + 0.26, wz);
+      p.vx = (Math.random() - 0.5) * 1.4 - v.vx * 0.08;
+      p.vy = 0.85 + Math.random() * 0.65;
+      p.vz = (Math.random() - 0.5) * 1.4 - v.vz * 0.08;
+      p.maxTtl = 0.42 + Math.random() * 0.26;
+      p.ttl = p.maxTtl;
+      p.size = 0.52 + Math.random() * 0.28;
+      p.spr.scale.set(p.size, p.size, 1);
+      p.mat.opacity = 0.34;
+      p.spr.visible = true;
+    }
+  }
+
   _emitSparks(x, y, z, count = 8) {
     for (let i = 0; i < count; i++) {
       const sp = this.sparks[this.sparkIndex];
@@ -641,7 +741,7 @@ export class VehicleManager {
 
   spawnVehicle(type, x, z, heading = 0, ai = false, overrideColor = null, route = null) {
     const built = buildSculptedVehicleMesh(type, overrideColor);
-    const y = getTerrainHeight(x, z);
+    const y = getSurfaceHeight(x, z);
     built.root.position.set(x, y, z);
     built.root.rotation.y = heading;
     this.scene.add(built.root);
@@ -660,19 +760,25 @@ export class VehicleManager {
       steer: 0,
       roll: 0,
       pitch: 0,
+      surfacePitch: 0,
+      surfaceRoll: 0,
       suspOffset: 0,
       suspVel: 0,
       gear: 1,
       rpm: 0.2,
       braking: false,
+      slipAngle: 0,
+      isDrifting: false,
       reverseWait: 0,
       hornCd: 0,
       sirenOn: false,
       ai,
       route,
+      knockedTimer: 0,
       skidTimer: 0,
+      smokeTimer: 0,
       // Tactical Police 4-State AI fields (ZERO circling!)
-      policeState: type === 'polizia' ? 'patrol' : 'none', // patrol | chase | stopping | dismounted
+      policeState: type === 'polizia' ? 'patrol' : 'none',
       stuckTimer: 0,
       backupTimer: 0,
       dismountedOfficers: [],
@@ -849,6 +955,7 @@ export class VehicleManager {
     }
   }
 
+  // 5-gear progressive shifting with 4.5 km/h upshift/downshift hysteresis
   _updateGearbox(v) {
     const kmh = Math.abs(v.speed) * 3.6;
     if (v.spec.isAircraft) {
@@ -861,16 +968,18 @@ export class VehicleManager {
       v.rpm = Math.min(1, 0.25 + kmh / 45);
       return;
     }
-    const maxKmh = v.spec.maxSpeed * 3.6;
-    const cuts = [0, maxKmh * 0.22, maxKmh * 0.44, maxKmh * 0.66, maxKmh * 0.85, maxKmh * 1.15];
-    let g = 1;
-    for (let i = 1; i <= 5; i++) {
-      if (kmh >= cuts[i - 1]) g = i;
-    }
-    const low = cuts[g - 1], high = cuts[g];
-    const ratio = (kmh - low) / Math.max(1, high - low);
+    const scale = Math.max(0.7, (v.spec.maxSpeed * 3.6) / 166);
+    const upCuts = [32 * scale, 64 * scale, 102 * scale, 138 * scale];
+    const hyst = 4.5;
+    let g = typeof v.gear === 'number' ? v.gear : 1;
+    while (g < 5 && kmh > upCuts[g - 1] + hyst * 0.5) g++;
+    while (g > 1 && kmh < upCuts[g - 2] - hyst * 0.5) g--;
     v.gear = g;
-    v.rpm = THREE.MathUtils.clamp(0.24 + ratio * 0.72, 0.18, 1.0);
+
+    const bandMin = g === 1 ? 0 : upCuts[g - 2] - 8;
+    const bandMax = g === 5 ? Math.max(166 * scale, upCuts[3] + 28) : upCuts[g - 1] + 4;
+    const ratio = (kmh - bandMin) / Math.max(8, bandMax - bandMin);
+    v.rpm = THREE.MathUtils.clamp(0.22 + ratio * 0.74, 0.16, 1.0);
   }
 
   _resolveVehicleWorldSolid(v) {
@@ -878,6 +987,7 @@ export class VehicleManager {
     let anyHit = false;
     let totalPushX = 0, totalPushZ = 0;
     let hitNx = 0, hitNz = 0;
+    let hitTag = '';
 
     for (let s = 0; s < 2; s++) {
       const sp = spheres[s];
@@ -887,6 +997,7 @@ export class VehicleManager {
         totalPushZ += (res.z - sp.z);
         hitNx = res.nx;
         hitNz = res.nz;
+        hitTag = res.hitTag || hitTag;
         anyHit = true;
       }
     }
@@ -897,13 +1008,21 @@ export class VehicleManager {
       const vn = v.vx * hitNx + v.vz * hitNz;
       if (vn < 0) {
         const impact = Math.abs(vn);
-        v.vx -= hitNx * vn * 1.25;
-        v.vz -= hitNz * vn * 1.25;
-        v.vx *= 0.82;
-        v.vz *= 0.82;
+        // Elastic sliding on viaduct & perimeter guardrails (vLat *= -0.25 bounce, preserves forward glide!)
+        if (hitTag === 'guardrail') {
+          v.vx -= hitNx * vn * 1.25;
+          v.vz -= hitNz * vn * 1.25;
+          v.vx *= 0.92;
+          v.vz *= 0.92;
+        } else {
+          v.vx -= hitNx * vn * 1.25;
+          v.vz -= hitNz * vn * 1.25;
+          v.vx *= 0.74;
+          v.vz *= 0.74;
+        }
         const fx = -Math.sin(v.heading), fz = -Math.cos(v.heading);
         v.speed = v.vx * fx + v.vz * fz;
-        if (impact > 4.5) {
+        if (impact > 4.2) {
           this._emitSparks(v.x - hitNx * v.spec.width * 0.5, v.y, v.z - hitNz * v.spec.width * 0.5, 6);
           return impact;
         }
@@ -922,7 +1041,7 @@ export class VehicleManager {
         const b = this.vehicles[j];
         if (b.airborne) continue;
         if (Math.abs(a.x - b.x) > 9.5 || Math.abs(a.z - b.z) > 9.5) continue;
-        if (Math.abs(a.y - b.y) > 3.2) continue; // Separate bridge vs canyon underneath!
+        if (Math.abs(a.y - b.y) > 3.2) continue;
         const spB = this._getVehicleSpheres(b);
 
         let maxOverlap = 0, bestNx = 0, bestNz = 0, hitX = 0, hitZ = 0;
@@ -961,25 +1080,45 @@ export class VehicleManager {
           const velAlongNormal = rvx * bestNx + rvz * bestNz;
 
           if (velAlongNormal < 0) {
-            const restitution = 0.28;
+            const restitution = 0.34;
             const jImp = -(1 + restitution) * velAlongNormal / invSum;
             a.vx -= bestNx * jImp * invMassA;
             a.vz -= bestNz * jImp * invMassA;
             b.vx += bestNx * jImp * invMassB;
             b.vz += bestNz * jImp * invMassB;
 
+            // Realistic impact deceleration (35%–55% depending on head-on angle) & push on traffic!
             const faX = -Math.sin(a.heading), faZ = -Math.cos(a.heading);
             const fbX = -Math.sin(b.heading), fbZ = -Math.cos(b.heading);
+            const impactMag = Math.abs(velAlongNormal);
+            if (impactMag > 4.0) {
+              const alignA = Math.abs(faX * bestNx + faZ * bestNz);
+              const alignB = Math.abs(fbX * bestNx + fbZ * bestNz);
+              const dampA = 1.0 - THREE.MathUtils.lerp(0.35, 0.55, alignA) * Math.min(1, impactMag / 16);
+              const dampB = 1.0 - THREE.MathUtils.lerp(0.35, 0.55, alignB) * Math.min(1, impactMag / 16);
+              a.vx *= dampA; a.vz *= dampA;
+              b.vx *= dampB; b.vz *= dampB;
+
+              // Knock hit AI traffic cars dynamically out of rigid lane tracking!
+              if (a.ai && b === playerVehicle) {
+                a.knockedTimer = 1.65;
+                a.heading += (Math.random() - 0.5) * 0.45;
+              }
+              if (b.ai && a === playerVehicle) {
+                b.knockedTimer = 1.65;
+                b.heading += (Math.random() - 0.5) * 0.45;
+              }
+            }
+
             a.speed = a.vx * faX + a.vz * faZ;
             b.speed = b.vx * fbX + b.vz * fbZ;
 
-            const impactMag = Math.abs(velAlongNormal);
-            if (impactMag > 3.2) {
-              a.suspVel -= Math.min(2.2, impactMag * 0.08);
-              b.suspVel -= Math.min(2.2, impactMag * 0.08);
+            if (impactMag > 3.0) {
+              a.suspVel -= Math.min(2.4, impactMag * 0.09);
+              b.suspVel -= Math.min(2.4, impactMag * 0.09);
               this._emitSparks(hitX, Math.max(a.y, b.y), hitZ, 8);
               if (a === playerVehicle || b === playerVehicle) {
-                const norm = Math.min(1, impactMag / 22);
+                const norm = Math.min(1, impactMag / 20);
                 this.lastImpactIntensity = Math.max(this.lastImpactIntensity, norm);
                 this.sound?.playCrash(norm);
               }
@@ -1224,6 +1363,19 @@ export class VehicleManager {
     v.sirenOn = false;
     if (v.driverMesh) v.driverMesh.visible = true;
 
+    // If freshly struck by player, skid naturally with momentum before smoothly recovering into lane!
+    if (v.knockedTimer > 0) {
+      v.knockedTimer -= dt;
+      v.braking = true;
+      v.vx *= Math.exp(-2.8 * dt);
+      v.vz *= Math.exp(-2.8 * dt);
+      v.x += v.vx * dt;
+      v.z += v.vz * dt;
+      v.speed = v.vx * (-Math.sin(v.heading)) + v.vz * (-Math.cos(v.heading));
+      this._resolveVehicleWorldSolid(v);
+      return;
+    }
+
     const r = v.route;
     const isHighway = Boolean(r && r.isHighway);
 
@@ -1239,19 +1391,27 @@ export class VehicleManager {
         this.sound?.playHorn();
       }
     } else if (r) {
-      const targetSpd = isHighway ? 29.5 : 13.5; // ~106 km/h on mountain bridges & highways, ~48 km/h in town!
-      v.speed += (targetSpd - v.speed) * Math.min(1, dt * 2.8);
+      const targetSpd = isHighway ? 27.5 : 13.0;
+      v.speed += (targetSpd - v.speed) * Math.min(1, dt * 2.6);
       const step = v.speed * dt;
       if (r.axis === 'x') {
-        v.heading = r.dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+        const targetH = r.dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+        let dh = targetH - v.heading;
+        while (dh > Math.PI) dh -= Math.PI * 2;
+        while (dh < -Math.PI) dh += Math.PI * 2;
+        v.heading += dh * Math.min(1, dt * 4.5);
         v.x += r.dir * step;
-        v.z += (r.lane - v.z) * Math.min(1, dt * 3.5);
+        v.z += (r.lane - v.z) * Math.min(1, dt * 2.8);
         if (r.dir > 0 && v.x > r.max) v.x = r.min;
         if (r.dir < 0 && v.x < r.min) v.x = r.max;
       } else {
-        v.heading = r.dir > 0 ? Math.PI : 0;
+        const targetH = r.dir > 0 ? Math.PI : 0;
+        let dh = targetH - v.heading;
+        while (dh > Math.PI) dh -= Math.PI * 2;
+        while (dh < -Math.PI) dh += Math.PI * 2;
+        v.heading += dh * Math.min(1, dt * 4.5);
         v.z += r.dir * step;
-        v.x += (r.lane - v.x) * Math.min(1, dt * 3.5);
+        v.x += (r.lane - v.x) * Math.min(1, dt * 2.8);
         if (r.dir > 0 && v.z > r.max) v.z = r.min;
         if (r.dir < 0 && v.z < r.min) v.z = r.max;
       }
@@ -1274,14 +1434,23 @@ export class VehicleManager {
     for (const v of this.vehicles) {
       v.hornCd = Math.max(0, v.hornCd - dt);
       v.braking = false;
+      v.isDrifting = false;
+      v.slipAngle = 0;
 
-      for (const c of v.cones) c.visible = needHeadlights;
+      // Anchor headlight cones forward & suppress on steep uphill ramps so they never float or clip!
+      const showCones = needHeadlights && !v.airborne && (v.surfacePitch < 0.14);
+      const coneLenScale = v.surfacePitch > 0.05 ? THREE.MathUtils.clamp(1.0 - (v.surfacePitch - 0.05) * 6.5, 0.35, 1.0) : 1.0;
+      for (const c of v.cones) {
+        c.visible = showCones;
+        c.scale.set(1, 1, coneLenScale);
+      }
 
+      // Crisp, controlled red/blue emergency strobe intensity (<= 1.6 so Bloom NEVER whites out car!)
       if (v.strobes) {
         const active = v.sirenOn || (v.type === 'polizia' && wantedLevel > 0);
         const blink = Math.sin(time * 2.2) > 0;
-        v.strobes.matL.emissiveIntensity = active ? (blink ? 4.8 : 0.35) : 0.15;
-        v.strobes.matR.emissiveIntensity = active ? (!blink ? 4.8 : 0.35) : 0.15;
+        v.strobes.matL.emissiveIntensity = active ? (blink ? 1.55 : 0.14) : 0.1;
+        v.strobes.matR.emissiveIntensity = active ? (!blink ? 1.55 : 0.14) : 0.1;
       }
 
       const fx = -Math.sin(v.heading);
@@ -1309,8 +1478,15 @@ export class VehicleManager {
               v.braking = true;
               vFwd = Math.min(0, vFwd + v.spec.brakePower * dt);
             } else {
-              const speedFrac = Math.min(1, Math.max(0, vFwd / v.spec.maxSpeed));
-              const effAccel = v.spec.accel * (1.0 - speedFrac * 0.42);
+              // Progressive 5-gear torque curve (M1:7.8 -> M2:6.2 -> M3:4.8 -> M4:3.4 -> M5:2.1 m/s²)
+              const kmh = Math.max(0, vFwd * 3.6);
+              const torqueScale = v.spec.accel / 20.5;
+              let gearAccel = 7.8;
+              if (kmh >= 138) gearAccel = 2.1;
+              else if (kmh >= 102) gearAccel = 3.4;
+              else if (kmh >= 64) gearAccel = 4.8;
+              else if (kmh >= 32) gearAccel = 6.2;
+              const effAccel = gearAccel * torqueScale * (1.0 - wetness * 0.12);
               vFwd = Math.min(v.spec.maxSpeed, vFwd + effAccel * dt);
               accelCmd = 1;
             }
@@ -1319,7 +1495,7 @@ export class VehicleManager {
               v.braking = true;
               const wetBrakeMult = 1.0 - wetness * 0.25;
               vFwd = Math.max(0, vFwd - v.spec.brakePower * wetBrakeMult * dt);
-              v.reverseWait = 0.22;
+              v.reverseWait = 0.25;
               accelCmd = -1;
             } else {
               if (v.reverseWait > 0) {
@@ -1327,34 +1503,37 @@ export class VehicleManager {
                 vFwd *= Math.pow(0.05, dt);
                 v.braking = true;
               } else {
-                vFwd = Math.max(-v.spec.maxSpeed * 0.42, vFwd - v.spec.accel * 0.72 * dt);
+                vFwd = Math.max(-v.spec.maxSpeed * 0.36, vFwd - 7.2 * dt);
                 accelCmd = -0.6;
               }
             }
           } else {
             v.reverseWait = 0;
-            vFwd *= Math.pow(0.45, dt);
+            vFwd *= Math.pow(0.68, dt);
             if (Math.abs(vFwd) < 0.08) vFwd = 0;
           }
 
+          // Quadratic aerodynamic drag for natural high-speed build-up
+          vFwd -= 0.00058 * vFwd * Math.abs(vFwd) * dt;
+
           if (handbrake) {
             v.braking = true;
-            vFwd *= Math.pow(0.28, dt);
+            vFwd *= Math.pow(0.32, dt);
           }
 
           const absSpd = Math.abs(vFwd);
-          const speedNorm = Math.min(1, absSpd / 32);
-          const maxSteerAngle = THREE.MathUtils.lerp(0.68, 0.26, speedNorm) * (handbrake ? 1.25 : 1.0);
-          const steerSmooth = steerIn !== 0 ? 7.2 : 10.5;
+          const speedNorm = Math.min(1, absSpd / 34);
+          const maxSteerAngle = THREE.MathUtils.lerp(0.66, 0.25, speedNorm) * (handbrake ? 1.22 : 1.0);
+          const steerSmooth = steerIn !== 0 ? 7.5 : 10.5;
           v.steer += (steerIn * maxSteerAngle - v.steer) * Math.min(1, dt * steerSmooth);
 
           const speedSign = vFwd >= -0.1 ? 1 : -1;
-          const turnFactor = Math.min(1, absSpd / 4.2);
-          const yawRate = v.steer * v.spec.turnRate * turnFactor * (handbrake ? 1.38 : 1.0) * speedSign;
+          const turnFactor = Math.min(1, absSpd / 4.0);
+          const yawRate = v.steer * v.spec.turnRate * turnFactor * (handbrake ? 1.36 : 1.0) * speedSign;
           v.heading += yawRate * dt;
 
-          const wetGrip = v.spec.grip * (1.0 - wetness * 0.44) * (handbrake ? 0.28 : 1.0);
-          vLat += vFwd * yawRate * 0.14 * dt;
+          const wetGrip = v.spec.grip * (1.0 - wetness * 0.42) * (handbrake ? 0.30 : 1.0);
+          vLat += vFwd * yawRate * 0.15 * dt;
           vLat *= Math.exp(-wetGrip * dt);
 
           const nfx = -Math.sin(v.heading), nfz = -Math.cos(v.heading);
@@ -1362,28 +1541,35 @@ export class VehicleManager {
           v.vx = nfx * vFwd + nrx * vLat;
           v.vz = nfz * vFwd + nrz * vLat;
           v.speed = vFwd;
+          v.slipAngle = absSpd > 3.5 ? Math.atan2(Math.abs(vLat), absSpd) : 0;
 
           v.x += v.vx * dt;
           v.z += v.vz * dt;
 
           const wallImpact = this._resolveVehicleWorldSolid(v);
           if (wallImpact > 3.5) {
-            const norm = Math.min(1, wallImpact / 22);
+            const norm = Math.min(1, wallImpact / 20);
             this.lastImpactIntensity = Math.max(this.lastImpactIntensity, norm);
             this.sound?.playCrash(norm);
           }
 
           const targetRoll = THREE.MathUtils.clamp(-v.steer * Math.min(1, absSpd / 18) * (1800 / v.spec.mass) * 0.16, -0.18, 0.18);
-          const targetPitch = THREE.MathUtils.clamp(-accelCmd * 0.055 + (v.braking ? 0.065 : 0), -0.09, 0.09);
+          const targetPitch = THREE.MathUtils.clamp(-accelCmd * 0.048 + (v.braking ? 0.062 : 0), -0.085, 0.085);
           v.roll += (targetRoll - v.roll) * Math.min(1, dt * 8.5);
           v.pitch += (targetPitch - v.pitch) * Math.min(1, dt * 8.5);
 
-          if ((handbrake && absSpd > 7) || Math.abs(vLat) > 4.2) {
+          const hardBrake = v.braking && absSpd > 9.7; // > 35 km/h
+          v.isDrifting = (handbrake && absSpd > 6.5) || v.slipAngle > 0.18 || hardBrake;
+          if (v.isDrifting) {
             v.skidTimer += dt;
             if (v.skidTimer > 0.055) {
               v.skidTimer = 0;
               this._dropSkid(v);
-              this.sound?.playDriftScreech();
+            }
+            v.smokeTimer += dt;
+            if (v.smokeTimer > 0.065) {
+              v.smokeTimer = 0;
+              this._emitTireSmoke(v);
             }
           }
           this._updateGearbox(v);
@@ -1408,12 +1594,13 @@ export class VehicleManager {
         }
       }
 
-      v.taillightMat.emissiveIntensity = v.braking ? 3.2 : (needHeadlights ? 1.5 : 0.45);
+      // Crisp brake-light intensification without bloom blowout
+      v.taillightMat.emissiveIntensity = v.braking ? 1.55 : (needHeadlights ? 0.65 : 0.22);
     }
 
     this._resolveVehicleToVehicleCollisions(playerVehicle);
 
-    // Terrain/Bridge elevation, airborne suspension & visual transforms
+    // 4-Wheel Surface Height, Pitch & Roll Alignment + Smooth Suspension
     for (const v of this.vehicles) {
       if (v.spec.isAircraft && v.airborne) {
         v.root.position.set(v.x, v.y, v.z);
@@ -1426,52 +1613,70 @@ export class VehicleManager {
         continue;
       }
 
-      const groundY = getTerrainHeight(v.x, v.z);
-      if (v.y > groundY + 0.05 || v.vy > 0.1) {
+      const fwdX = -Math.sin(v.heading);
+      const fwdZ = -Math.cos(v.heading);
+      const rightX = Math.cos(v.heading);
+      const rightZ = -Math.sin(v.heading);
+
+      // 4-Wheel corner height sampling (FL, FR, RL, RR) + center prevents sinking on ramps & convex hill crests!
+      const halfW = v.spec.width * 0.46;
+      const halfL = v.spec.length * 0.34;
+      const yFL = getSurfaceHeight(v.x + fwdX * halfL - rightX * halfW, v.z + fwdZ * halfL - rightZ * halfW);
+      const yFR = getSurfaceHeight(v.x + fwdX * halfL + rightX * halfW, v.z + fwdZ * halfL + rightZ * halfW);
+      const yRL = getSurfaceHeight(v.x - fwdX * halfL - rightX * halfW, v.z - fwdZ * halfL - rightZ * halfW);
+      const yRR = getSurfaceHeight(v.x - fwdX * halfL + rightX * halfW, v.z - fwdZ * halfL + rightZ * halfW);
+      const yCenter = getSurfaceHeight(v.x, v.z);
+
+      const avgY = (yFL + yFR + yRL + yRR) * 0.25;
+      const maxCornerY = Math.max(yFL, yFR, yRL, yRR);
+      const groundY = Math.max(avgY, yCenter, maxCornerY - 0.16);
+
+      if (v.y > groundY + 0.12 || v.vy > 0.15) {
         v.vy -= 19.5 * dt;
         v.y += v.vy * dt;
         if (v.y <= groundY) {
           const landSpeed = Math.abs(v.vy);
           v.y = groundY;
           v.vy = 0;
-          v.suspVel -= Math.min(3.0, landSpeed * 0.35);
+          v.suspVel -= Math.min(2.8, landSpeed * 0.32);
           if (v === playerVehicle && landSpeed > 5.5) {
             this.sound?.playCrash(Math.min(0.65, landSpeed * 0.06));
           }
         }
       } else {
-        const prevY = v.y;
-        v.y = groundY;
-        const slopeRise = (groundY - prevY) / Math.max(0.01, dt);
-        if (v === playerVehicle && !v.spec.isAircraft && slopeRise > 3.5 && Math.abs(v.speed) > 24) {
-          v.vy = Math.min(5.2, slopeRise * 0.42);
-        }
+        // Fast smooth ground hug so wheels never clip under rising ramps or crests
+        v.y = groundY > v.y ? groundY : THREE.MathUtils.lerp(v.y, groundY, Math.min(1, 1 - Math.exp(-24 * dt)));
+        v.vy = 0;
       }
+
+      const frontAvg = (yFL + yFR) * 0.5;
+      const rearAvg = (yRL + yRR) * 0.5;
+      const leftAvg = (yFL + yRL) * 0.5;
+      const rightAvg = (yFR + yRR) * 0.5;
+      const targetSlopePitch = THREE.MathUtils.clamp(Math.atan2(frontAvg - rearAvg, 2 * halfL), -0.45, 0.45);
+      const targetSlopeRoll = THREE.MathUtils.clamp(Math.atan2(rightAvg - leftAvg, 2 * halfW), -0.42, 0.42);
+      const orientAlpha = Math.min(1, 1 - Math.exp(-12 * dt));
+      v.surfacePitch += (targetSlopePitch - v.surfacePitch) * orientAlpha;
+      v.surfaceRoll += (targetSlopeRoll - v.surfaceRoll) * orientAlpha;
 
       const springForce = -v.suspOffset * v.spec.suspensionStiff - v.suspVel * 6.5;
       v.suspVel += springForce * dt;
-      v.suspOffset = THREE.MathUtils.clamp(v.suspOffset + v.suspVel * dt, -0.22, 0.22);
-
-      const normal = getTerrainNormal(v.x, v.z);
-      const fwdX = -Math.sin(v.heading);
-      const fwdZ = -Math.cos(v.heading);
-      const rightX = Math.cos(v.heading);
-      const rightZ = -Math.sin(v.heading);
-      const slopePitch = Math.asin(THREE.MathUtils.clamp(-(normal.x * fwdX + normal.z * fwdZ), -0.45, 0.45));
-      const slopeRoll = Math.asin(THREE.MathUtils.clamp(normal.x * rightX + normal.z * rightZ, -0.45, 0.45));
+      v.suspOffset = THREE.MathUtils.clamp(v.suspOffset + v.suspVel * dt, -0.20, 0.20);
 
       v.root.position.set(v.x, v.y, v.z);
       v.root.rotation.order = 'YXZ';
       v.root.rotation.y = v.heading;
-      v.root.rotation.x = slopePitch;
-      v.root.rotation.z = slopeRoll;
+      v.root.rotation.x = v.surfacePitch;
+      v.root.rotation.z = v.surfaceRoll;
 
       v.bodyGroup.position.y = v.suspOffset;
       v.bodyGroup.rotation.x = v.pitch;
       v.bodyGroup.rotation.z = v.roll;
 
-      for (const w of v.wheels) w.rotation.x -= v.speed * dt * 2.1;
-      for (const p of v.frontPivots) p.rotation.y = v.steer * 0.72;
+      // Exact wheel spin angular displacement (ds / wheelRadius) & crisp visible front wheel steering!
+      const wheelSpinDelta = (v.speed * dt) / 0.43;
+      for (const w of v.wheels) w.rotation.x -= wheelSpinDelta;
+      for (const p of v.frontPivots) p.rotation.y = v.steer * 0.92;
     }
 
     // 3D Collision Sparks
@@ -1483,6 +1688,24 @@ export class VehicleManager {
         sp.mesh.position.y += sp.vy * dt;
         sp.mesh.position.z += sp.vz * dt;
         if (sp.ttl <= 0) sp.mesh.visible = false;
+      }
+    }
+
+    // Rear Tire Drift / Brake Smoke Particles
+    for (const p of this.smokePuffs) {
+      if (p.ttl > 0) {
+        p.ttl -= dt;
+        if (p.ttl <= 0) {
+          p.spr.visible = false;
+        } else {
+          p.spr.position.x += p.vx * dt;
+          p.spr.position.y += p.vy * dt;
+          p.spr.position.z += p.vz * dt;
+          const life = p.ttl / p.maxTtl;
+          const curSize = p.size * (1.0 + (1.0 - life) * 1.45);
+          p.spr.scale.set(curSize, curSize, 1);
+          p.mat.opacity = 0.32 * life;
+        }
       }
     }
   }

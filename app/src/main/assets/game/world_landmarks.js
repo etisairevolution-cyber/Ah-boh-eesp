@@ -238,9 +238,9 @@ export function buildCoastAndAirport(world, scene, weather, addBuildingFn, regis
 
   // Runway edge & approach lights (InstancedMesh, glowing brightly at dusk/night)
   const rwBulbGeo = new THREE.SphereGeometry(0.32, 8, 6);
-  const rwWhiteMat = new THREE.MeshStandardMaterial({ color: 0xfef9c3, emissive: 0xfde047, emissiveIntensity: 1.8 });
-  const rwGreenMat = new THREE.MeshStandardMaterial({ color: 0x86efac, emissive: 0x22c55e, emissiveIntensity: 2.2 });
-  const rwBlueMat = new THREE.MeshStandardMaterial({ color: 0x7dd3fc, emissive: 0x0ea5e9, emissiveIntensity: 1.8 });
+  const rwWhiteMat = new THREE.MeshStandardMaterial({ color: 0xfef9c3, emissive: 0xfde047, emissiveIntensity: 1.35 });
+  const rwGreenMat = new THREE.MeshStandardMaterial({ color: 0x86efac, emissive: 0x22c55e, emissiveIntensity: 1.5 });
+  const rwBlueMat = new THREE.MeshStandardMaterial({ color: 0x7dd3fc, emissive: 0x0ea5e9, emissiveIntensity: 1.4 });
   const dummy = new THREE.Object3D();
 
   const edgePts = [];
@@ -338,7 +338,7 @@ export function buildCoastAndAirport(world, scene, weather, addBuildingFn, regis
   cabGlass.position.y = 39.2;
   const cabRoof = new THREE.Mesh(new THREE.CylinderGeometry(8.2, 7.8, 1.2, 16), steelMat);
   cabRoof.position.y = 42.2;
-  const beaconMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff1e1e, emissiveIntensity: 3.2 });
+  const beaconMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff2438, emissiveIntensity: 1.6 });
   const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 8), beaconMat);
   beacon.position.y = 47.6;
 
@@ -428,49 +428,61 @@ export function buildHighMountainViaducts(scene, weather, getBridgeElevFn, getGr
   const concreteMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.68, metalness: 0.14 });
   const darkConcMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.78, metalness: 0.16 });
   const cableMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.82, roughness: 0.25 });
-  const roadMat = new THREE.MeshStandardMaterial({ color: 0x242a33, roughness: 0.86, metalness: 0.06 });
+  const roadMat = new THREE.MeshStandardMaterial({ color: 0x2b3038, roughness: 0.88, metalness: 0.04 });
   weather.registerRoadMaterial(roadMat);
-  const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
-  const edgeLineMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
-  const railMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.72, roughness: 0.3 });
+  const stripeMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2
+  });
+  const edgeLineMat = new THREE.MeshBasicMaterial({
+    color: 0xe2e8f0,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2
+  });
+  const railMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.65, roughness: 0.36 });
 
-  // Helper: build segmented elevated deck matching exact getBridgeElevFn slope
+  // Helper: build segmented elevated deck matching exact getBridgeElevFn slope (always ascending step > 0 so deck never flips!)
   const buildElevatedDeck = (isEast, startCoord, endCoord, segments) => {
-    const step = (endCoord - startCoord) / segments;
+    const minC = Math.min(startCoord, endCoord);
+    const maxC = Math.max(startCoord, endCoord);
+    const step = (maxC - minC) / segments;
     for (let i = 0; i < segments; i++) {
-      const a = startCoord + i * step;
+      const a = minC + i * step;
       const b = a + step;
       const mid = (a + b) * 0.5;
       const yA = isEast ? (getBridgeElevFn(a, 0) ?? 0) : (getBridgeElevFn(0, a) ?? 0);
       const yB = isEast ? (getBridgeElevFn(b, 0) ?? 0) : (getBridgeElevFn(0, b) ?? 0);
       const yMid = (yA + yB) * 0.5;
       const dy = yB - yA;
-      const len = Math.hypot(step, dy) + 0.35;
+      const len = Math.hypot(step, dy) + 0.38;
       const pitch = Math.atan2(dy, step);
 
       const segGroup = new THREE.Group();
-      // Box girder underside + asphalt deck
+      // Box girder underside strictly below asphalt surface
       const girder = new THREE.Mesh(new THREE.BoxGeometry(isEast ? len : 24.4, 2.2, isEast ? 24.4 : len), concreteMat);
-      girder.position.y = -1.14;
+      girder.position.y = -1.16;
       girder.receiveShadow = true;
       girder.castShadow = true;
       segGroup.add(girder);
 
       const asphalt = new THREE.Mesh(new THREE.PlaneGeometry(isEast ? len : 23.2, isEast ? 23.2 : len), roadMat);
       asphalt.rotation.x = -Math.PI / 2;
-      asphalt.position.y = 0.04;
+      asphalt.position.y = 0.03;
       asphalt.receiveShadow = true;
       segGroup.add(asphalt);
 
-      const centerLine = new THREE.Mesh(new THREE.PlaneGeometry(isEast ? len : 0.36, isEast ? 0.36 : len), stripeMat);
+      const centerLine = new THREE.Mesh(new THREE.PlaneGeometry(isEast ? len : 0.38, isEast ? 0.38 : len), stripeMat);
       centerLine.rotation.x = -Math.PI / 2;
-      centerLine.position.y = 0.06;
+      centerLine.position.y = 0.055;
       segGroup.add(centerLine);
 
       for (const side of [-10.5, 10.5]) {
-        const el = new THREE.Mesh(new THREE.PlaneGeometry(isEast ? len : 0.32, isEast ? 0.32 : len), edgeLineMat);
+        const el = new THREE.Mesh(new THREE.PlaneGeometry(isEast ? len : 0.34, isEast ? 0.34 : len), edgeLineMat);
         el.rotation.x = -Math.PI / 2;
-        el.position.set(isEast ? 0 : side, 0.06, isEast ? side : 0);
+        el.position.set(isEast ? 0 : side, 0.055, isEast ? side : 0);
         segGroup.add(el);
       }
 
@@ -531,7 +543,7 @@ export function buildHighMountainViaducts(scene, weather, getBridgeElevFn, getGr
     scene.add(beamTop, beamMid, beamSub);
 
     // Red aviation warning beacons on pylon tops
-    const avMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff2222, emissiveIntensity: 3.0 });
+    const avMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff2438, emissiveIntensity: 1.6 });
     for (const pz of [-13.2, 13.2]) {
       const av = new THREE.Mesh(new THREE.SphereGeometry(0.65, 8, 8), avMat);
       av.position.set(px, 76.6, pz);
@@ -601,17 +613,17 @@ export function buildHighMountainViaducts(scene, weather, getBridgeElevFn, getGr
 export class TrafficLightSystem {
   constructor(scene, registerCircleFn) {
     this.timer = 0;
-    this.cycleDuration = 32; // 13s green + 3s yellow each direction
+    this.cycleDuration = 25; // Clear 10s GREEN -> 2.5s YELLOW -> 10s RED -> 2.5s YELLOW
     this.intersections = [];
 
     // Shared emissive materials switched every frame based on live cycle phase
-    this.nsRedMat = new THREE.MeshStandardMaterial({ color: 0x450a0a, emissive: 0xef4444, emissiveIntensity: 0.1 });
-    this.nsYelMat = new THREE.MeshStandardMaterial({ color: 0x422006, emissive: 0xfacc15, emissiveIntensity: 0.1 });
-    this.nsGrnMat = new THREE.MeshStandardMaterial({ color: 0x052e16, emissive: 0x22c55e, emissiveIntensity: 2.8 });
+    this.nsRedMat = new THREE.MeshStandardMaterial({ color: 0x450a0a, emissive: 0xff2438, emissiveIntensity: 0.08 });
+    this.nsYelMat = new THREE.MeshStandardMaterial({ color: 0x422006, emissive: 0xfacc15, emissiveIntensity: 0.08 });
+    this.nsGrnMat = new THREE.MeshStandardMaterial({ color: 0x052e16, emissive: 0x22c55e, emissiveIntensity: 2.2 });
 
-    this.ewRedMat = new THREE.MeshStandardMaterial({ color: 0x450a0a, emissive: 0xef4444, emissiveIntensity: 2.8 });
-    this.ewYelMat = new THREE.MeshStandardMaterial({ color: 0x422006, emissive: 0xfacc15, emissiveIntensity: 0.1 });
-    this.ewGrnMat = new THREE.MeshStandardMaterial({ color: 0x052e16, emissive: 0x22c55e, emissiveIntensity: 0.1 });
+    this.ewRedMat = new THREE.MeshStandardMaterial({ color: 0x450a0a, emissive: 0xff2438, emissiveIntensity: 2.2 });
+    this.ewYelMat = new THREE.MeshStandardMaterial({ color: 0x422006, emissive: 0xfacc15, emissiveIntensity: 0.08 });
+    this.ewGrnMat = new THREE.MeshStandardMaterial({ color: 0x052e16, emissive: 0x22c55e, emissiveIntensity: 0.08 });
 
     this._buildIntersections(scene, registerCircleFn);
   }
@@ -620,12 +632,11 @@ export class TrafficLightSystem {
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.72, roughness: 0.34 });
     const housingMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5, metalness: 0.35 });
 
-    // Place signalized intersections across inner & mid Metropoli (5x5 = 25 intersections)
     const coords = [-198, -132, -66, 0, 66, 132, 198];
-    const poleGeo = new THREE.CylinderGeometry(0.14, 0.2, 6.2, 8);
+    const poleGeo = new THREE.CylinderGeometry(0.14, 0.2, 6.4, 8);
     const armGeo = new THREE.BoxGeometry(4.4, 0.18, 0.18);
-    const boxGeo = new THREE.BoxGeometry(0.56, 1.55, 0.44);
-    const lensGeo = new THREE.CircleGeometry(0.16, 10);
+    const boxGeo = new THREE.BoxGeometry(0.74, 1.98, 0.52);
+    const lensGeo = new THREE.CircleGeometry(0.24, 12);
 
     const poleTransforms = [];
     const armTransforms = [];
@@ -635,43 +646,39 @@ export class TrafficLightSystem {
 
     for (const gx of coords) {
       for (const gz of coords) {
-        // Skip outermost corners to keep instancing sleek, signalize all core + arterial junctions
         if (Math.abs(gx) === 198 && Math.abs(gz) === 198) continue;
         this.intersections.push({ x: gx, z: gz });
 
-        // 2 diagonal mast-arm poles per intersection (NE & SW corners) facing both axes cleanly
         const corners = [
-          { px: gx + 8.6, pz: gz - 8.6, rotY: 0, isNS: true },
-          { px: gx - 8.6, pz: gz + 8.6, rotY: Math.PI, isNS: true },
-          { px: gx + 8.6, pz: gz + 8.6, rotY: -Math.PI / 2, isNS: false },
-          { px: gx - 8.6, pz: gz - 8.6, rotY: Math.PI / 2, isNS: false }
+          { px: gx + 9.1, pz: gz - 9.1, rotY: 0, isNS: true },
+          { px: gx - 9.1, pz: gz + 9.1, rotY: Math.PI, isNS: true },
+          { px: gx + 9.1, pz: gz + 9.1, rotY: -Math.PI / 2, isNS: false },
+          { px: gx - 9.1, pz: gz - 9.1, rotY: Math.PI / 2, isNS: false }
         ];
 
         for (const c of corners) {
-          poleTransforms.push({ x: c.px, y: 3.1, z: c.pz, rotY: c.rotY });
+          poleTransforms.push({ x: c.px, y: 3.2, z: c.pz, rotY: c.rotY });
           registerCircleFn(c.px, c.pz, 0.32, 'traffic_light');
 
-          // Overhanging arm extending toward road lane
           const cosR = Math.cos(c.rotY), sinR = Math.sin(c.rotY);
           const armCx = c.px - cosR * 2.0;
           const armCz = c.pz + sinR * 2.0;
-          armTransforms.push({ x: armCx, y: 5.95, z: armCz, rotY: c.rotY });
+          armTransforms.push({ x: armCx, y: 6.15, z: armCz, rotY: c.rotY });
 
           const headX = c.px - cosR * 3.5;
           const headZ = c.pz + sinR * 3.5;
-          boxTransforms.push({ x: headX, y: 5.35, z: headZ, rotY: c.rotY });
+          boxTransforms.push({ x: headX, y: 5.45, z: headZ, rotY: c.rotY });
 
-          // Double-sided lenses facing oncoming traffic
           for (const face of [-1, 1]) {
-            const lx = headX + sinR * (0.24 * face);
-            const lz = headZ + cosR * (0.24 * face);
+            const lx = headX + sinR * (0.28 * face);
+            const lz = headZ + cosR * (0.28 * face);
             const lRot = face > 0 ? c.rotY : c.rotY + Math.PI;
             const targetR = c.isNS ? nsRedT : ewRedT;
             const targetY = c.isNS ? nsYelT : ewYelT;
             const targetG = c.isNS ? nsGrnT : ewGrnT;
-            targetR.push({ x: lx, y: 5.8, z: lz, rotY: lRot });
-            targetY.push({ x: lx, y: 5.35, z: lz, rotY: lRot });
-            targetG.push({ x: lx, y: 4.9, z: lz, rotY: lRot });
+            targetR.push({ x: lx, y: 6.02, z: lz, rotY: lRot });
+            targetY.push({ x: lx, y: 5.45, z: lz, rotY: lRot });
+            targetG.push({ x: lx, y: 4.88, z: lz, rotY: lRot });
           }
         }
       }
@@ -706,22 +713,22 @@ export class TrafficLightSystem {
 
   getPhase() {
     const t = this.timer % this.cycleDuration;
-    if (t < 13) return { ns: 'green', ew: 'red' };
-    if (t < 16) return { ns: 'yellow', ew: 'red' };
-    if (t < 29) return { ns: 'red', ew: 'green' };
+    if (t < 10.0) return { ns: 'green', ew: 'red' };
+    if (t < 12.5) return { ns: 'yellow', ew: 'red' };
+    if (t < 22.5) return { ns: 'red', ew: 'green' };
     return { ns: 'red', ew: 'yellow' };
   }
 
   update(dt) {
     this.timer = (this.timer + dt) % this.cycleDuration;
     const p = this.getPhase();
-    this.nsRedMat.emissiveIntensity = p.ns === 'red' ? 3.2 : 0.08;
-    this.nsYelMat.emissiveIntensity = p.ns === 'yellow' ? 3.2 : 0.08;
-    this.nsGrnMat.emissiveIntensity = p.ns === 'green' ? 3.2 : 0.08;
+    this.nsRedMat.emissiveIntensity = p.ns === 'red' ? 2.2 : 0.06;
+    this.nsYelMat.emissiveIntensity = p.ns === 'yellow' ? 2.2 : 0.06;
+    this.nsGrnMat.emissiveIntensity = p.ns === 'green' ? 2.2 : 0.06;
 
-    this.ewRedMat.emissiveIntensity = p.ew === 'red' ? 3.2 : 0.08;
-    this.ewYelMat.emissiveIntensity = p.ew === 'yellow' ? 3.2 : 0.08;
-    this.ewGrnMat.emissiveIntensity = p.ew === 'green' ? 3.2 : 0.08;
+    this.ewRedMat.emissiveIntensity = p.ew === 'red' ? 2.2 : 0.06;
+    this.ewYelMat.emissiveIntensity = p.ew === 'yellow' ? 2.2 : 0.06;
+    this.ewGrnMat.emissiveIntensity = p.ew === 'green' ? 2.2 : 0.06;
   }
 
   // Returns true if a vehicle moving along heading must stop for a red/yellow light ahead
@@ -734,7 +741,6 @@ export class TrafficLightSystem {
     const signal = movingNS ? p.ns : p.ew;
     if (signal === 'green') return false;
 
-    // Nearest 66m grid intersection
     const nearX = Math.round(x / 66) * 66;
     const nearZ = Math.round(z / 66) * 66;
     if (Math.abs(nearX) > 198 || Math.abs(nearZ) > 198) return false;
@@ -745,8 +751,8 @@ export class TrafficLightSystem {
     const fwdDist = dx * fx + dz * fz;
     const latDist = Math.abs(dx * (-fz) + dz * fx);
 
-    // Stop cleanly right behind the crosswalk stop-line (10.5m..22m ahead of intersection center)
-    return latDist < 9.0 && fwdDist > 10.2 && fwdDist < 22.0;
+    // Stop cleanly right behind the crosswalk stop-line (0..10m before stop-line at 10m from center)
+    return latDist < 9.0 && fwdDist > 9.5 && fwdDist < 20.5;
   }
 
   // Returns true if pedestrian walking direction crosses a currently red-for-cars road (safe!)

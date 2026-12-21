@@ -1,4 +1,4 @@
-import { WEATHER_META } from './weather.js';
+import { WEATHER_META, getWeatherDisplayIcon } from './weather.js';
 
 export class UiController {
   constructor(game) {
@@ -46,6 +46,9 @@ export class UiController {
     this.steerCar = document.getElementById('steer-car');
     this.footActions = document.getElementById('foot-actions');
     this.carPedals = document.getElementById('car-pedals');
+    this.sirenBtn = document.getElementById('btn-siren');
+    this.driftBtn = document.getElementById('btn-drift');
+    this.weaponBtns = Array.from(document.querySelectorAll('[data-weapon]'));
 
     this.modalOverlay = document.getElementById('modal-overlay');
     this.modalTitle = document.getElementById('modal-title');
@@ -126,10 +129,11 @@ export class UiController {
   }
 
   _bindNonJoystickTouchControls() {
-    // Bind discrete D-pad / Steering Arrows / Pedals via Pointer Events (supports multi-touch!)
+    // Bind discrete D-pad / Steering Arrows / Pedals with per-pointerId tracking (reliable multi-touch!)
+    const activeCleanups = [];
     const bindHoldKey = (el, keyCode) => {
-      const setState = (down) => {
-        this.game.sound.unlock();
+      const activeIds = new Set();
+      const applyKey = (down) => {
         if (down) el.classList.add('active'); else el.classList.remove('active');
         if (keyCode === 'KeyW') this.input.forward = down;
         if (keyCode === 'KeyS') this.input.backward = down;
@@ -137,10 +141,28 @@ export class UiController {
         if (keyCode === 'KeyD') this.input.right = down;
         if (keyCode === 'Space') this.input.jump = down;
       };
-      el.addEventListener('pointerdown', (e) => { e.preventDefault(); el.setPointerCapture?.(e.pointerId); setState(true); });
-      el.addEventListener('pointerup', () => setState(false));
-      el.addEventListener('pointercancel', () => setState(false));
+      el.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        this.game.sound.unlock();
+        activeIds.add(e.pointerId);
+        try { el.setPointerCapture?.(e.pointerId); } catch (_) {}
+        applyKey(true);
+      });
+      const releasePtr = (e) => {
+        if (activeIds.has(e.pointerId)) {
+          activeIds.delete(e.pointerId);
+          if (activeIds.size === 0) applyKey(false);
+        }
+      };
+      el.addEventListener('pointerup', releasePtr);
+      el.addEventListener('pointercancel', releasePtr);
+      el.addEventListener('lostpointercapture', releasePtr);
+      activeCleanups.push(() => { activeIds.clear(); applyKey(false); });
     };
+
+    window.addEventListener('blur', () => {
+      for (const fn of activeCleanups) fn();
+    });
 
     document.querySelectorAll('[data-key]').forEach(el => {
       bindHoldKey(el, el.getAttribute('data-key'));
@@ -244,7 +266,7 @@ export class UiController {
     this.steerCar.style.display = inCar ? 'flex' : 'none';
     this.footActions.style.display = inCar ? 'none' : 'flex';
     this.carPedals.style.display = inCar ? 'flex' : 'none';
-    this.speedoEl.style.display = inCar ? 'block' : 'none';
+    this.speedoEl.style.display = inCar ? 'flex' : 'none';
     if (this.crosshairEl) this.crosshairEl.style.display = inCar ? 'none' : 'block';
     if (inCar) this.promptBtn.style.display = 'none';
   }
@@ -437,9 +459,10 @@ export class UiController {
   updateHud(dateParts, weatherKey, zoneName, promptText) {
     const s = this.game.state;
     const wMeta = WEATHER_META[weatherKey] || WEATHER_META.SERENO;
+    const weatherIcon = getWeatherDisplayIcon(weatherKey, dateParts.hour);
 
     this.clockEl.textContent = dateParts.formatted;
-    this.weatherEl.textContent = `${wMeta.icon} ${wMeta.label}`;
+    this.weatherEl.textContent = `${weatherIcon} ${wMeta.label}`;
     this.zoneEl.textContent = zoneName;
     this.hpFill.style.width = `${Math.max(0, Math.min(100, s.health))}%`;
     this.armorFill.style.width = `${Math.max(0, Math.min(100, s.armor))}%`;
@@ -452,17 +475,32 @@ export class UiController {
     const wNames = { pistol: 'Pistola', shotgun: 'Fucile Pompa', smg: 'SMG' };
     this.weaponEl.textContent = `${wNames[wId] || wId} ${s.ammo[wId] || 0}`;
 
-    if (this.game.playerVehicle) {
-      const pv = this.game.playerVehicle;
+    // Visible active & unowned states on weapon slots [1, 2, 3]
+    const wOrder = ['pistol', 'shotgun', 'smg'];
+    for (let i = 0; i < this.weaponBtns.length; i++) {
+      const btn = this.weaponBtns[i];
+      const slotId = wOrder[i];
+      const owned = s.ownedWeapons.includes(slotId);
+      btn.classList.toggle('is-active', owned && wId === slotId);
+      btn.classList.toggle('unowned', !owned);
+    }
+
+    const pv = this.game.playerVehicle;
+    if (pv) {
       const kmh = Math.round(Math.abs(pv.speed) * 3.6);
       if (pv.spec.isAircraft) {
         const alt = pv.altitude || 0;
-        const mode = pv.airborne ? `VOLO • ALT ${alt}m` : 'PISTA (Spazio=Decollo)';
-        this.speedoEl.textContent = `✈ ${kmh} km/h • ${mode}`;
+        const mode = pv.airborne ? `ALT ${alt}m` : 'PISTA';
+        this.speedoEl.innerHTML = `<span class="speedo-val">✈ ${kmh}</span><span class="speedo-unit">km/h</span><span class="speedo-gear">${mode}</span>`;
       } else {
         const gearLbl = pv.gear === 'R' ? 'R' : `M${pv.gear || 1}`;
-        this.speedoEl.textContent = `${kmh} km/h • ${gearLbl} • ${pv.spec.label}`;
+        this.speedoEl.innerHTML = `<span class="speedo-val">${kmh}</span><span class="speedo-unit">km/h</span><span class="speedo-gear">${gearLbl}</span>`;
       }
+      if (this.sirenBtn) this.sirenBtn.classList.toggle('is-active', Boolean(pv.sirenOn));
+      if (this.driftBtn) this.driftBtn.classList.toggle('is-active', Boolean(this.input.jump || pv.isDrifting));
+    } else {
+      if (this.sirenBtn) this.sirenBtn.classList.remove('is-active');
+      if (this.driftBtn) this.driftBtn.classList.remove('is-active');
     }
 
     if (this.game.world.gpsTarget) {
@@ -501,7 +539,8 @@ export class UiController {
 
     const px = this.game.player.x;
     const pz = this.game.player.z;
-    const yaw = this.game.cameraYaw;
+    // Heading-up rotation aligned with vehicle heading while driving, camera yaw on foot
+    const yaw = this.game.playerVehicle ? this.game.playerVehicle.heading : this.game.cameraYaw;
 
     ctx.fillStyle = '#090e18';
     ctx.fillRect(0, 0, W, H);
@@ -568,17 +607,37 @@ export class UiController {
       ctx.fill();
     }
 
-    // GPS target beacon
+    // GPS target beacon (on-radar target ring OR crisp directional perimeter arrow when off-radar)
     if (this.game.world.gpsTarget) {
       const tx = (this.game.world.gpsTarget.x - px) * scale;
       const tz = (this.game.world.gpsTarget.z - pz) * scale;
       const dist = Math.hypot(tx, tz);
-      const clamped = Math.min(dist, 56);
       const ang = Math.atan2(tz, tx);
-      ctx.fillStyle = '#38bdf8';
-      ctx.beginPath();
-      ctx.arc(Math.cos(ang) * clamped, Math.sin(ang) * clamped, 4.5, 0, Math.PI * 2);
-      ctx.fill();
+      if (dist > 54) {
+        ctx.save();
+        ctx.translate(Math.cos(ang) * 54, Math.sin(ang) * 54);
+        ctx.rotate(ang);
+        ctx.fillStyle = '#38bdf8';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(7.5, 0);
+        ctx.lineTo(-4.5, -5.2);
+        ctx.lineTo(-2.2, 0);
+        ctx.lineTo(-4.5, 5.2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.fillStyle = '#38bdf8';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(tx, tz, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
 
     ctx.restore();

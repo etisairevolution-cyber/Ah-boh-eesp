@@ -117,11 +117,16 @@ export function getGroundHeight(x, z) {
   return y;
 }
 
-// Single authoritative surface height (bridges + flat cities + hills + coast)
-export function getTerrainHeight(x, z) {
+// Single authoritative surface height (prioritizes bridge/ramp deck over terrain underneath)
+export function getSurfaceHeight(x, z) {
+  const gY = getGroundHeight(x, z);
   const bY = getBridgeElevation(x, z);
-  if (bY !== null) return bY;
-  return getGroundHeight(x, z);
+  if (bY !== null) return Math.max(gY, bY);
+  return gY;
+}
+
+export function getTerrainHeight(x, z) {
+  return getSurfaceHeight(x, z);
 }
 
 const _nTmp = new THREE.Vector3();
@@ -134,21 +139,22 @@ export function getTerrainNormal(x, z, out = _nTmp) {
   return out.set(hL - hR, 2 * e, hD - hU).normalize();
 }
 
+// Short crisp zone names (max 14 chars, zero "..." truncation under minimap!)
 export function getZoneName(x, z) {
-  if (z > 640) return 'Mare Mediterraneo (Costa Sud)';
-  if (z >= 420 && z <= 640 && x >= -370 && x <= 320) return 'Aeroporto Internazionale Costiero';
+  if (z > 640) return 'Costa Sud';
+  if (z >= 420 && z <= 640 && x >= -370 && x <= 320) return 'Aeroporto';
   if (Math.abs(x) <= 345 && Math.abs(z) <= 345) {
     const r = Math.hypot(x, z);
-    if (r <= 120) return 'Metropoli Centro Direzionale';
-    if (r <= 245) return 'Metropoli Quartieri Residenziali';
-    return 'Metropoli Periferia';
+    if (r <= 125) return 'Metropoli';
+    if (r <= 250) return 'Centro Nord';
+    return 'Periferia';
   }
-  if (Math.abs(x) <= 155 && Math.abs(z + 880) <= 155) return 'Valverde (Paese Campano Nord)';
-  if (Math.abs(x - 940) <= 155 && Math.abs(z) <= 155) return 'Pietralta (Paese Campano Est)';
-  if (x >= 345 && x <= 825 && Math.abs(z) <= 26) return 'Viadotto delle Due Montagne (A4)';
-  if (z <= -345 && z >= -775 && Math.abs(x) <= 26) return 'Viadotto Panoramico A1 Nord';
-  if (Math.abs(x + 66) <= 26 && z > 335 && z < 450) return 'Superstrada Costiera Aeroporto';
-  return 'Montagne & Colline Panoramiche';
+  if (Math.abs(x) <= 165 && Math.abs(z + 880) <= 165) return 'Valverde';
+  if (Math.abs(x - 940) <= 165 && Math.abs(z) <= 165) return 'Pietralta';
+  if (x >= 345 && x <= 825 && Math.abs(z) <= 28) return 'Viadotto A4';
+  if (z <= -345 && z >= -775 && Math.abs(x) <= 28) return 'Viadotto A1';
+  if (Math.abs(x + 66) <= 28 && z > 335 && z < 450) return 'Costiera';
+  return 'Colline';
 }
 
 // --- PROCEDURAL HIGH-DETAIL TEXTURES ---
@@ -236,19 +242,24 @@ function makeTemperedGlassTexture(tintA = '#0f3d5e', tintB = '#1d6f96') {
   return tex;
 }
 
-// Architectural concrete facade texture (for 5-6 story concrete buildings & concrete houses)
-function makeConcreteFacadeTexture(baseHex = '#9ca3af', rows = 6, cols = 4) {
+// Deterministic hash helper for varied building windows
+function facadeHash(seed, r, c) {
+  const n = Math.sin(seed * 127.1 + r * 311.7 + c * 74.7) * 43758.5453;
+  return n - Math.floor(n);
+}
+
+// Architectural concrete facade texture with 55% dark, warm/cool lit windows & distinct ground-floor storefronts
+function makeConcreteFacadeTexture(baseHex = '#9ca3af', rows = 6, cols = 4, seed = 1) {
   const c = document.createElement('canvas');
   c.width = 256; c.height = 256;
   const ctx = c.getContext('2d');
   ctx.fillStyle = baseHex;
   ctx.fillRect(0, 0, 256, 256);
 
-  // Subtle concrete panel grain & horizontal floor seams
-  for (let i = 0; i < 2200; i++) {
-    const shade = Math.random() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
+  for (let i = 0; i < 1800; i++) {
+    const shade = (i % 2 === 0) ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)';
     ctx.fillStyle = shade;
-    ctx.fillRect(Math.random() * 256, Math.random() * 256, 3, 3);
+    ctx.fillRect(facadeHash(seed, i, 1) * 256, facadeHash(seed, i, 2) * 256, 3, 3);
   }
 
   const padX = 14, padY = 12;
@@ -256,20 +267,35 @@ function makeConcreteFacadeTexture(baseHex = '#9ca3af', rows = 6, cols = 4) {
   const h = (256 - padY * (rows + 1)) / rows;
   for (let r = 0; r < rows; r++) {
     const ry = padY + r * (h + padY);
-    ctx.fillStyle = 'rgba(15,23,42,0.18)';
+    const isGroundFloor = (r === rows - 1);
+    ctx.fillStyle = 'rgba(15,23,42,0.22)';
     ctx.fillRect(0, ry - 5, 256, 3);
+
+    if (isGroundFloor) {
+      // Distinct architectural ground-floor plinth / shopfront band
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.32)';
+      ctx.fillRect(0, ry - 4, 256, 256 - ry + 4);
+    }
+
     for (let col = 0; col < cols; col++) {
       const rx = padX + col * (w + padX);
-      const lit = Math.random() > 0.48;
-      // Recessed sill & dark shutter frame
+      const roll = facadeHash(seed, r, col);
+      let winCol = '#1b2434'; // ~55% dark unlit windows
+      if (isGroundFloor) {
+        winCol = roll > 0.35 ? '#ffd28a' : '#263348';
+      } else if (roll > 0.72) {
+        winCol = '#ffd28a'; // warm lit interior
+      } else if (roll > 0.56) {
+        winCol = '#cfe6ff'; // cool lit office/apartment
+      }
+
       ctx.fillStyle = '#334155';
       ctx.fillRect(rx - 2, ry - 2, w + 4, h + 4);
       ctx.fillStyle = '#cbd5e1';
       ctx.fillRect(rx - 3, ry + h + 1, w + 6, 3);
-      ctx.fillStyle = lit ? '#fde68a' : '#1e293b';
+      ctx.fillStyle = winCol;
       ctx.fillRect(rx, ry, w, h);
-      // Mullion cross
-      ctx.fillStyle = 'rgba(15,23,42,0.5)';
+      ctx.fillStyle = 'rgba(15,23,42,0.45)';
       ctx.fillRect(rx + w * 0.48, ry, 2, h);
       ctx.fillRect(rx, ry + h * 0.52, w, 2);
     }
@@ -280,6 +306,7 @@ function makeConcreteFacadeTexture(baseHex = '#9ca3af', rows = 6, cols = 4) {
   return tex;
 }
 
+// Auto-scaling sign texture with guaranteed 10% horizontal padding so text NEVER crops!
 function makeSignTexture(text, bgHex = '#0f172a', fgHex = '#f59e0b', borderHex = '#38bdf8') {
   const c = document.createElement('canvas');
   c.width = 512; c.height = 128;
@@ -287,13 +314,21 @@ function makeSignTexture(text, bgHex = '#0f172a', fgHex = '#f59e0b', borderHex =
   ctx.fillStyle = bgHex;
   ctx.fillRect(0, 0, 512, 128);
   ctx.strokeStyle = borderHex;
-  ctx.lineWidth = 8;
-  ctx.strokeRect(6, 6, 500, 116);
+  ctx.lineWidth = 7;
+  ctx.strokeRect(7, 7, 498, 114);
   ctx.fillStyle = fgHex;
-  ctx.font = 'bold 36px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, 256, 66);
+
+  // Auto-scale font size to fit strictly inside 80% width (10% padding each side)
+  const maxWidth = 512 * 0.80;
+  let fontSize = 38;
+  ctx.font = `bold ${fontSize}px sans-serif`;
+  while (ctx.measureText(text).width > maxWidth && fontSize > 16) {
+    fontSize -= 2;
+    ctx.font = `bold ${fontSize}px sans-serif`;
+  }
+  ctx.fillText(text, 256, 65);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -316,12 +351,12 @@ export class OpenWorld {
     this._glassTexA = makeTemperedGlassTexture('#0d3b66', '#1e78a8');
     this._glassTexB = makeTemperedGlassTexture('#13293d', '#2a6f97');
     this._concTextures = [
-      makeConcreteFacadeTexture('#9ca3af', 6, 4),
-      makeConcreteFacadeTexture('#b4a99a', 6, 4),
-      makeConcreteFacadeTexture('#8d99ae', 5, 4),
-      makeConcreteFacadeTexture('#a89f91', 5, 3),
-      makeConcreteFacadeTexture('#cbd5e1', 6, 4),
-      makeConcreteFacadeTexture('#94a3b8', 3, 3)
+      makeConcreteFacadeTexture('#9ca3af', 6, 4, 1),
+      makeConcreteFacadeTexture('#b4a99a', 6, 4, 2),
+      makeConcreteFacadeTexture('#8d99ae', 5, 4, 3),
+      makeConcreteFacadeTexture('#a89f91', 5, 3, 4),
+      makeConcreteFacadeTexture('#cbd5e1', 6, 4, 5),
+      makeConcreteFacadeTexture('#94a3b8', 3, 3, 6)
     ];
 
     this._buildTerrain();
@@ -441,21 +476,32 @@ export class OpenWorld {
     const asphaltTex = makeAsphaltTexture();
     const roadMat = new THREE.MeshStandardMaterial({
       map: asphaltTex,
-      roughness: 0.86,
-      metalness: 0.06
+      color: 0xd8dde6,
+      roughness: 0.88,
+      metalness: 0.04
     });
     this.weather.registerRoadMaterial(roadMat);
 
-    const lineMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
-    const yellowLineMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+    const lineMat = new THREE.MeshBasicMaterial({
+      color: 0xe2e8f0,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2
+    });
+    const yellowLineMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2
+    });
     const sidewalkTex = makeSidewalkTexture();
-    const sidewalkMat = new THREE.MeshStandardMaterial({ map: sidewalkTex, roughness: 0.8, metalness: 0.05 });
-    const curbMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.72, metalness: 0.1 });
+    const sidewalkMat = new THREE.MeshStandardMaterial({ map: sidewalkTex, roughness: 0.82, metalness: 0.04 });
+    const curbMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.74, metalness: 0.1 });
 
     const addRoad = (x, z, w, l, horizontal) => {
       const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, l), roadMat);
       mesh.rotation.x = -Math.PI / 2;
-      mesh.position.set(x, 0.04, z);
+      mesh.position.set(x, 0.03, z);
       mesh.receiveShadow = true;
       this.scene.add(mesh);
 
@@ -582,28 +628,28 @@ export class OpenWorld {
       }
     }
 
-    // Italian green highway overhead signs (positioned at bridge entrances & coastal highway)
-    this._addHighwaySign(0, -346, 0, 'A1 VIADOTTO NORD  ↑  VALVERDE 4 km');
-    this._addHighwaySign(0, -768, Math.PI, 'A1 SUD  ↑  METROPOLI CENTRO');
-    this._addHighwaySign(346, 0, -Math.PI / 2, 'A4 PONTE DUE MONTAGNE  ↑  PIETRALTA');
-    this._addHighwaySign(820, 0, Math.PI / 2, 'A4 OVEST  ↑  METROPOLI CENTRO');
-    this._addHighwaySign(-66, 355, Math.PI, '✈ AEROPORTO & COSTA SUD  ↑  1 km');
+    // Italian green highway overhead signs (cleanly perpendicular to road, auto-scaled text, clear of ramp slopes)
+    this._addHighwaySign(0, -342, 0, 'A1 NORD  ↑  VALVERDE');
+    this._addHighwaySign(0, -778, Math.PI, 'A1 SUD  ↑  METROPOLI');
+    this._addHighwaySign(342, 0, -Math.PI / 2, 'A4 EST  ↑  PIETRALTA');
+    this._addHighwaySign(828, 0, Math.PI / 2, 'A4 OVEST  ↑  METROPOLI');
+    this._addHighwaySign(-66, 355, Math.PI, '✈ AEROPORTO  ↑  1 KM');
   }
 
   _addHighwaySign(x, z, rotY, text) {
     const g = new THREE.Group();
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.72, roughness: 0.34 });
     const pL = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.42, 9.8, 10), poleMat);
-    pL.position.set(-13.8, 4.9, 0);
+    pL.position.set(-14.2, 4.9, 0);
     const pR = pL.clone();
-    pR.position.set(13.8, 4.9, 0);
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(28.2, 0.48, 0.48), poleMat);
+    pR.position.set(14.2, 4.9, 0);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(29.0, 0.48, 0.48), poleMat);
     bar.position.set(0, 9.4, 0);
 
     const signTex = makeSignTexture(text, '#046a38', '#ffffff', '#ffffff');
     const board = new THREE.Mesh(
-      new THREE.BoxGeometry(15.5, 2.9, 0.28),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.4, emissive: 0x043d20, emissiveIntensity: 0.45 })
+      new THREE.BoxGeometry(16.2, 3.0, 0.28),
+      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.45, emissive: 0x043d20, emissiveIntensity: 0.35 })
     );
     board.position.set(0, 8.7, 0.22);
 
@@ -612,7 +658,7 @@ export class OpenWorld {
     g.rotation.y = rotY;
     this.scene.add(g);
 
-    for (const side of [-13.8, 13.8]) {
+    for (const side of [-14.2, 14.2]) {
       const px = x + side * Math.cos(rotY);
       const pz = z - side * Math.sin(rotY);
       this._registerStaticCircle(px, pz, 0.65, 'pole');
@@ -1052,7 +1098,7 @@ export class OpenWorld {
   _buildInstancedEnvironment() {
     const dummy = new THREE.Object3D();
 
-    // 1. High-Poly 3-Tier Layered Mountain & Hill Trees (InstancedMesh + SOLID trunk colliders!)
+    // 1. High-Poly 3-Tier Layered Mountain & Hill Trees (base sunk -0.45m into slopes so trunks NEVER float!)
     const treePositions = [];
     for (let i = 0; i < 820; i++) {
       const x = (Math.random() - 0.5) * 2300;
@@ -1061,12 +1107,13 @@ export class OpenWorld {
       if (getBridgeElevation(x, z) !== null) continue; // Never spawn on viaduct decks
       const y = getGroundHeight(x, z);
       if (y > 1.8 && y < 68) {
-        const s = 0.85 + Math.random() * 0.95;
-        treePositions.push({ x, y, z, s });
+        const s = 0.82 + Math.random() * 0.46; // varied realistic scale 0.82..1.28
+        const yaw = Math.random() * Math.PI * 2;
+        treePositions.push({ x, y: y - 0.45, z, s, yaw });
         this._registerStaticCircle(x, z, 0.72 * s, 'tree');
       }
     }
-    const trunkGeo = new THREE.CylinderGeometry(0.28, 0.46, 3.8, 10);
+    const trunkGeo = new THREE.CylinderGeometry(0.28, 0.48, 4.4, 10);
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c4033, roughness: 0.95 });
     const tier1Geo = new THREE.ConeGeometry(2.8, 4.4, 10);
     const tier2Geo = new THREE.ConeGeometry(2.15, 3.8, 10);
@@ -1079,9 +1126,9 @@ export class OpenWorld {
     const t2 = new THREE.InstancedMesh(tier2Geo, crownMatB, treePositions.length);
     const t3 = new THREE.InstancedMesh(tier3Geo, crownMatA, treePositions.length);
     treePositions.forEach((p, idx) => {
-      dummy.rotation.set(0, idx * 0.7, 0);
+      dummy.rotation.set(0, p.yaw, 0);
       dummy.scale.setScalar(p.s);
-      dummy.position.set(p.x, p.y + 1.8 * p.s, p.z);
+      dummy.position.set(p.x, p.y + 2.0 * p.s, p.z);
       dummy.updateMatrix(); trunks.setMatrixAt(idx, dummy.matrix);
 
       dummy.position.set(p.x, p.y + 4.4 * p.s, p.z);
@@ -1110,7 +1157,7 @@ export class OpenWorld {
       const y = getGroundHeight(x, z);
       if (y > 3.0) {
         const s = 0.7 + Math.random() * 1.8;
-        rockPos.push({ x, y, z, s });
+        rockPos.push({ x, y: y - 0.35, z, s });
         this._registerStaticCircle(x, z, 1.45 * s, 'rock');
       }
     }
@@ -1125,36 +1172,56 @@ export class OpenWorld {
     rocks.instanceMatrix.needsUpdate = true;
     this.scene.add(rocks);
 
-    // 3. High-Poly Cantilevered Curved Streetlamps across Metropoli, Bridges, Airport & Towns!
+    // 3. High-Poly Cantilevered Curved Streetlamps strictly outside roadway & ramps!
     const lampList = [];
-    // Metropoli sidewalks along all avenues
+    const isInsideRoadOrRamp = (lx, lz) => {
+      // Exclude bridge/ramp corridors completely so NO pole can ever stand in a ramp lane!
+      if (Math.abs(lx) < 12.2 && (lz < -326 || (lz > -795 && lz < -326))) return true;
+      if (Math.abs(lz) < 12.2 && lx > 326 && lx < 845) return true;
+      if (Math.abs(lx + 66) < 11.8 && lz > 326 && lz < 462) return true;
+      // Exclude Metropoli intersections (road halfWidth = 7.0 + 1.5 clearance = 8.5)
+      if (Math.abs(lx) <= 340 && Math.abs(lz) <= 340) {
+        const dxGrid = Math.abs(lx - Math.round(lx / 66) * 66);
+        const dzGrid = Math.abs(lz - Math.round(lz / 66) * 66);
+        if (dxGrid < 8.3 || dzGrid < 8.3) return true;
+      }
+      return false;
+    };
+
+    const pushLampSafe = (lp) => {
+      if (!isInsideRoadOrRamp(lp.x, lp.z)) {
+        lampList.push(lp);
+      }
+    };
+
+    // Metropoli sidewalks along all avenues (strictly within city blocks, offset >= 9.2m from centerline)
     for (let gx = -330; gx <= 330; gx += 66) {
-      for (let gz = -330; gz <= 330; gz += 66) {
-        lampList.push({ x: gx + 9.2, z: gz + 22, y: 0.22, rotY: Math.PI });
-        lampList.push({ x: gx - 9.2, z: gz - 22, y: 0.22, rotY: 0 });
+      for (let gz = -330; gz <= 264; gz += 66) {
+        pushLampSafe({ x: gx + 9.2, z: gz + 22, y: 0.22, rotY: Math.PI });
+        pushLampSafe({ x: gx - 9.2, z: gz + 44, y: 0.22, rotY: 0 });
       }
     }
-    // East High Cable-Stayed Viaduct streetlamps (follow exact elevated deck y!)
-    for (let x = 370; x <= 800; x += 38) {
+    // East High Cable-Stayed Viaduct streetlamps (mounted strictly on outer parapet ±12.2m, clear of 23.2m deck!)
+    for (let x = 375; x <= 795; x += 42) {
       const y = getBridgeElevation(x, 0) ?? 0;
-      lampList.push({ x, z: 11.4, y, rotY: -Math.PI / 2 });
-      lampList.push({ x, z: -11.4, y, rotY: Math.PI / 2 });
+      lampList.push({ x, z: 12.2, y: y + 0.5, rotY: -Math.PI / 2 });
+      lampList.push({ x, z: -12.2, y: y + 0.5, rotY: Math.PI / 2 });
     }
-    // North Scenic Arch Viaduct streetlamps
-    for (let z = -370; z >= -750; z -= 38) {
+    // North Scenic Arch Viaduct streetlamps (mounted strictly on outer parapet ±12.2m!)
+    for (let z = -375; z >= -745; z -= 42) {
       const y = getBridgeElevation(0, z) ?? 0;
-      lampList.push({ x: 11.4, z, y, rotY: Math.PI });
-      lampList.push({ x: -11.4, z, y, rotY: 0 });
+      lampList.push({ x: 12.2, z, y: y + 0.5, rotY: Math.PI });
+      lampList.push({ x: -12.2, z, y: y + 0.5, rotY: 0 });
     }
-    // Airport Coastal Boulevard streetlamps
-    for (let z = 355; z <= 450; z += 30) {
-      lampList.push({ x: -54.5, z, y: 0, rotY: Math.PI });
-      lampList.push({ x: -77.5, z, y: 0, rotY: 0 });
+    // Airport Coastal Boulevard streetlamps (outside 22m wide road => ±12.2m from x=-66)
+    for (let z = 362; z <= 445; z += 32) {
+      lampList.push({ x: -53.5, z, y: 0, rotY: Math.PI });
+      lampList.push({ x: -78.5, z, y: 0, rotY: 0 });
     }
-    // Valverde & Pietralta streetlamps
+    // Valverde & Pietralta streetlamps (strictly on sidewalks outside road lanes)
     for (let i = -1; i <= 1; i++) {
-      lampList.push({ x: i * 66 + 9.0, z: -880 + 9.0, y: 0.22, rotY: Math.PI });
-      lampList.push({ x: 940 + i * 66 + 9.0, z: 9.0, y: 0.22, rotY: Math.PI });
+      lampList.push({ x: i * 66 + 9.2, z: -880 + 22, y: 0.22, rotY: Math.PI });
+      lampList.push({ x: 940 + i * 66 + 9.2, z: 22, y: 0.22, rotY: Math.PI });
     }
 
     const poleGeo = new THREE.CylinderGeometry(0.11, 0.2, 7.6, 8);
@@ -1167,7 +1234,7 @@ export class OpenWorld {
       emissive: 0xffc864,
       emissiveIntensity: 0.0
     });
-    this.weather.registerNightEmissive(bulbMat, 3.0);
+    this.weather.registerNightEmissive(bulbMat, 1.55);
 
     const poles = new THREE.InstancedMesh(poleGeo, poleMat, lampList.length);
     const arms = new THREE.InstancedMesh(armGeo, poleMat, lampList.length);
@@ -1297,11 +1364,21 @@ export class OpenWorld {
       }
     }
 
-    // Expanded world bounds (-1220..1220, ocean shore limit for ground travel at z <= 658)
-    if (rx < -1200) { rx = -1200; hit = true; nx = 1; nz = 0; }
-    if (rx > 1200) { rx = 1200; hit = true; nx = -1; nz = 0; }
-    if (rz < -1180) { rz = -1180; hit = true; nx = 0; nz = 1; }
-    if (rz > 658) { rz = 658; hit = true; nx = 0; nz = -1; }
+    // Elastic guardrail / soft map perimeter containment (prevents driving out into empty outer hills)
+    if (rx < -460) { rx = -460; hit = true; nx = 1; nz = 0; hitTag = 'guardrail'; }
+    if (rx > 1095) { rx = 1095; hit = true; nx = -1; nz = 0; hitTag = 'guardrail'; }
+    if (rz < -1045) { rz = -1045; hit = true; nx = 0; nz = 1; hitTag = 'guardrail'; }
+    if (rz > 642) { rz = 642; hit = true; nx = 0; nz = -1; hitTag = 'guardrail'; }
+
+    // Keep viaduct decks safely contained within parapet lanes (±10.8m) even at high speed
+    if (rx > 348 && rx < 822 && Math.abs(rz) < 16) {
+      if (rz < -10.8) { rz = -10.8; hit = true; nx = 0; nz = 1; hitTag = 'guardrail'; }
+      if (rz > 10.8) { rz = 10.8; hit = true; nx = 0; nz = -1; hitTag = 'guardrail'; }
+    }
+    if (rz < -348 && rz > -772 && Math.abs(rx) < 16) {
+      if (rx < -10.8) { rx = -10.8; hit = true; nx = 1; nz = 0; hitTag = 'guardrail'; }
+      if (rx > 10.8) { rx = 10.8; hit = true; nx = -1; nz = 0; hitTag = 'guardrail'; }
+    }
 
     return { x: rx, z: rz, hit, nx, nz, hitTag };
   }
