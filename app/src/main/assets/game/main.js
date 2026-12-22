@@ -20,6 +20,7 @@ import { GraphicsSettingsManager } from './graphics_settings.js';
 import { TourFlightController } from './tour_flight.js';
 import { NpcDialogueAI } from './npc_ai.js';
 import { ActivitiesController } from './activities.js';
+import { StoryCampaignController, createDefaultStoryState, sanitizeStoryState } from './story.js';
 
 class NuovaVitaGame {
   constructor() {
@@ -88,6 +89,7 @@ class NuovaVitaGame {
     this.tourFlight = new TourFlightController(this);
     this.npcAI = new NpcDialogueAI(this);
     this.activities = new ActivitiesController(this);
+    this.story = new StoryCampaignController(this);
 
     this._initPlayerAndNpcs();
     this._initBulletTracers();
@@ -104,6 +106,7 @@ class NuovaVitaGame {
     setTimeout(() => {
       document.getElementById('boot-screen')?.classList.add('hidden');
       this.ui.showToast(`Benvenuto in Nuova Vita: Metropoli • ${this.weather.getDateParts().shortFormatted}`);
+      this.story.startIntroIfNeeded();
     }, 320);
 
     this.clock = new THREE.Clock();
@@ -147,7 +150,8 @@ class NuovaVitaGame {
       garageVehicles: [],
       collectiblesFound: [],
       raceRecords: {},
-      stats: { kmPercorsi: 0, velMax: 0, rapine: 0, lavoriCompletati: 0 }
+      stats: { kmPercorsi: 0, velMax: 0, rapine: 0, lavoriCompletati: 0 },
+      story: createDefaultStoryState()
     };
     try {
       if (window.AndroidBridge?.getInitialStateJson) {
@@ -164,7 +168,8 @@ class NuovaVitaGame {
               : defaults.ownedProperties,
             garageVehicles: Array.isArray(parsed.garageVehicles) ? parsed.garageVehicles : [],
             collectiblesFound: Array.isArray(parsed.collectiblesFound) ? parsed.collectiblesFound : [],
-            raceRecords: parsed.raceRecords || {}
+            raceRecords: parsed.raceRecords || {},
+            story: sanitizeStoryState(parsed.story)
           };
         }
       }
@@ -221,17 +226,29 @@ class NuovaVitaGame {
       powerPreference: 'high-performance',
       failIfMajorPerformanceCaveat: false
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0));
     this.renderer.setSize(w, h, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = false;
+    this.renderer.shadowMap.type = THREE.BasicShadowMap;
 
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       console.warn('WebGL context lost');
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      console.info('WebGL context restored');
+      this._syncViewportSize(true);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (this.sound && this.sound.ctx) {
+        try {
+          if (document.hidden) this.sound.ctx.suspend();
+          else if (!this.paused) this.sound.ctx.resume();
+        } catch (_) {}
+      }
     });
 
     this.scene = new THREE.Scene();
@@ -263,13 +280,14 @@ class NuovaVitaGame {
       this.composer.setSize(w, h);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
 
-      // Half-res Bloom for smooth 60-120 FPS performance (#213)
+      // Half-res Bloom (disabled on Low/Medium presets; threshold >= 0.92 for 120 FPS!)
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(Math.max(2, Math.floor(w * 0.5)), Math.max(2, Math.floor(h * 0.5))),
         0.24,
         0.34,
         0.93
       );
+      this.bloomPass.enabled = false;
       if (!halfFloatOk) {
         const patchRt = (rt) => { if (rt && rt.texture) rt.texture.type = THREE.UnsignedByteType; };
         patchRt(this.bloomPass.renderTargetBright);
@@ -284,9 +302,13 @@ class NuovaVitaGame {
       this.useComposer = false;
     }
 
-    const handleResize = () => this._syncViewportSize(true);
+    let resizeTimer = null;
+    const handleResize = () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => this._syncViewportSize(true), 120);
+    };
     window.addEventListener('resize', handleResize);
-    window.addEventListener('orientationchange', () => setTimeout(handleResize, 120));
+    window.addEventListener('orientationchange', handleResize);
   }
 
   _syncViewportSize(force = false) {
@@ -396,7 +418,7 @@ class NuovaVitaGame {
         hasBackpack: cfg.role === 'civilian' && Math.random() < 0.32
       });
       if (cfg.role === 'police') rig.setWeapon('pistol');
-      const sy = getSurfaceHeight(cfg.x, cfg.z) + (Math.abs(cfg.x) <= 340 && Math.abs(cfg.z) <= 340 ? 0.22 : 0);
+      const sy = getSurfaceHeight(cfg.x, cfg.z);
       rig.root.position.set(cfg.x, sy, cfg.z);
       this.scene.add(rig.root);
       const npcObj = {
@@ -484,14 +506,27 @@ class NuovaVitaGame {
       nIdx++;
     }
 
-    // 6 Dedicated Foot-Patrol Police Officers
+    // 12 Lingotto Financial District & Zecca di Stato citizens (guarantee >= 10 active!)
+    const lingottoPts = [
+      [-860, 250, 'Analista Finanziario'], [-846, 278, 'Direttrice Banca'], [-893, 252, 'Tecnico Zecca'],
+      [-880, 212, 'Operatore Stampa'], [-828, 224, 'Broker Lingotto'], [-812, 298, 'Avvocato Societario'],
+      [-908, 298, 'Ingegnere Sicurezza'], [-860, 314, 'Giornalista Economica'], [-840, 198, 'Architetto Torri'],
+      [-922, 240, 'Consulente Fiscale'], [-802, 254, 'Impiegato Lingotto'], [-872, 274, 'Curatore Piazza Moneta']
+    ];
+    for (const [lx, lz, job] of lingottoPts) {
+      addNpc({ x: lx, z: lz, shirt: shirts[nIdx % shirts.length], role: 'civilian', zoneTag: 'lingotto', name: names[nIdx % names.length], jobTitle: job });
+      nIdx++;
+    }
+
+    // 7 Dedicated Foot-Patrol Police Officers across all 4 cities & Airport
     const policeStarts = [
       { x: -10, z: 24, name: 'Agente Rossi', jobTitle: 'Polizia Locale' },
       { x: 56, z: 18, name: 'Agente Conti', jobTitle: 'Polizia di Stato' },
       { x: -76, z: -48, name: 'Agente Ferri', jobTitle: 'Squadra Mobile' },
       { x: -52, z: 446, name: 'Agente Marino', jobTitle: 'Polizia Aeroportuale' },
       { x: -14, z: -872, name: 'Agente Greco', jobTitle: 'Pattuglia Valverde' },
-      { x: 928, z: -14, name: 'Agente Moretti', jobTitle: 'Pattuglia Pietralta' }
+      { x: 928, z: -14, name: 'Agente Moretti', jobTitle: 'Pattuglia Pietralta' },
+      { x: -876, z: 256, name: 'Agente Lombardi', jobTitle: 'Pattuglia Zecca Lingotto' }
     ];
     for (const p of policeStarts) {
       addNpc({ x: p.x, z: p.z, shirt: 0x0284c7, hat: 0x0c4a6e, role: 'police', name: p.name, jobTitle: p.jobTitle });
@@ -648,7 +683,8 @@ class NuovaVitaGame {
       boat: 'boat',
       seaplane: 'seaplane',
       touring_plane: 'touring_plane',
-      helicopter: 'helicopter'
+      helicopter: 'helicopter',
+      jet: 'jet'
     };
     const vType = mapType[entry.type] || 'sportiva';
     let sx = this.player.x + 6;
@@ -658,7 +694,7 @@ class NuovaVitaGame {
       sz = LIDO_DOCK_POS.z - 6;
       this.setGpsTarget(sx, sz, `${entry.name} al Pontile Lido`);
       this.ui.showToast(`${entry.name} ormeggiato al Pontile Lido Valverde!`);
-    } else if (vType === 'touring_plane' || vType === 'helicopter') {
+    } else if (vType === 'touring_plane' || vType === 'helicopter' || vType === 'jet') {
       sx = vType === 'helicopter' ? 15 : -175;
       sz = vType === 'helicopter' ? 520 : 512;
       this.setGpsTarget(sx, sz, `${entry.name} in Aeroporto`);
@@ -726,7 +762,7 @@ class NuovaVitaGame {
     window.__METROPOLI_APPLY_STATE__ = (jsonStr) => {
       try {
         const parsed = JSON.parse(jsonStr);
-        this.state = { ...this.state, ...parsed };
+        this.state = { ...this.state, ...parsed, story: sanitizeStoryState(parsed.story) };
         this.weather.calendarMinutes = this.state.calendarMinutes || 0;
         this.weather.setWeather(this.state.weatherState || 'SERENO', true);
         this.interiors.clearInterior();
@@ -738,6 +774,11 @@ class NuovaVitaGame {
         this.player.y = getSurfaceHeight(this.player.x, this.player.z);
         this.playerRig.setShirtColor(this.state.outfitColor || '#1E293B');
         this._snapCameraToPlayer();
+        if (this.story) {
+          this.story._syncMissionObjects();
+          this.story._refreshHud(true);
+          this.story.startIntroIfNeeded();
+        }
         this.ui.showToast(`Nuova partita avviata (${this.weather.getDateParts().shortFormatted})!`);
       } catch (e) { console.error(e); }
     };
@@ -837,8 +878,10 @@ class NuovaVitaGame {
 
     this._triggerCivilianPanic(this.player.x, this.player.z, 34);
 
+    const dmg = w === 'shotgun' ? 75 : w === 'smg' ? 28 : 42;
+    this.story?.handlePlayerShot(this._tmpOrigin, this._tmpDir, range, dmg);
+
     if (!this.interiors.isIndoors()) {
-      const dmg = w === 'shotgun' ? 75 : w === 'smg' ? 28 : 42;
       for (const npc of this.npcs) {
         if (npc.fallen) continue;
         this._tmpNpcVec.set(npc.x - this._tmpOrigin.x, (getSurfaceHeight(npc.x, npc.z) + 1.1) - this._tmpOrigin.y, npc.z - this._tmpOrigin.z);
@@ -926,6 +969,10 @@ class NuovaVitaGame {
     this.weather.advanceMinutes(120);
     this.sound.playBeep(980, 0.25, 0.2);
     this.ui.showToast(`Trasportato d'urgenza al ${nearestER.name}! Ticket: €${Math.round(fee)}`);
+    const curStoryId = this.story?.getCurrentMission?.()?.id;
+    if (curStoryId === 'M3.3' || curStoryId === 'M5.2') {
+      this.story.retryCurrentMission();
+    }
     this.syncCloudNow();
   }
 
@@ -939,8 +986,9 @@ class NuovaVitaGame {
     if (!this.world.tollGates) return null;
     const px = this.playerVehicle ? this.playerVehicle.x : this.player.x;
     const pz = this.playerVehicle ? this.playerVehicle.z : this.player.z;
+    const nowSec = performance.now() * 0.001;
     for (const g of this.world.tollGates) {
-      if (g.paidUntil && performance.now() < g.paidUntil) continue;
+      if (g.paidUntil && nowSec < g.paidUntil) continue;
       if (Math.hypot(px - g.x, pz - g.z) < maxDist) return g;
     }
     return null;
@@ -963,9 +1011,17 @@ class NuovaVitaGame {
     }
     if (this.interiors.isIndoors()) {
       const it = this.interiors.findNearestInteractable(this.player.x, this.player.z);
-      return it ? it.label : null;
+      if (it?.action?.type === 'zecca_print' && this.story?.getCurrentStep()?.id === 'talk_clara') {
+        return 'Parla con Direttrice Clara De Santis (Storia)';
+      }
+      if (it) return it.label;
+      const indoorStoryNpc = this.story?.findNearbyStoryNpc(this.player.x, this.player.z);
+      if (indoorStoryNpc) return `Parla con ${indoorStoryNpc.name}`;
+      return null;
     }
     // Outdoor on foot
+    const storyNpc = this.story?.findNearbyStoryNpc(this.player.x, this.player.z);
+    if (storyNpc) return `Parla con ${storyNpc.name} (Storia)`;
     if (Math.hypot(this.player.x - LIDO_KIOSK_POS.x, this.player.z - LIDO_KIOSK_POS.z) < 4.5) {
       return 'Chiosco Lido Valverde — Caffè & Acqua (€5, +35 Energia)';
     }
@@ -1013,7 +1069,11 @@ class NuovaVitaGame {
     // 3. Indoor interactions
     if (this.interiors.isIndoors()) {
       const it = this.interiors.findNearestInteractable(this.player.x, this.player.z);
-      if (!it) return;
+      if (!it) {
+        const indoorStoryNpc = this.story?.findNearbyStoryNpc(this.player.x, this.player.z);
+        if (indoorStoryNpc) this.story.interactWithCharacter(indoorStoryNpc);
+        return;
+      }
       const a = it.action;
       if (a.type === 'exit') {
         const out = this.interiors.exitBuilding();
@@ -1084,11 +1144,29 @@ class NuovaVitaGame {
         this.economy.openGameDevModal();
       } else if (a.type === 'field_work') {
         this.economy.openFieldWorkModal();
+      } else if (a.type === 'zecca_print') {
+        if (this.story?.getCurrentStep()?.id === 'talk_clara') {
+          const clara = this.story.findNearbyStoryNpc(this.player.x, this.player.z);
+          if (clara) { this.story.interactWithCharacter(clara); return; }
+        }
+        this.economy.openZeccaPrintShiftModal(a.building);
+      } else if (a.type === 'zecca_vault') {
+        if (this.story?.notifyEvent('zecca_vault_interact', a.building)) return;
+        this.economy.openZeccaVaultHeistModal(a.building);
+      } else if (a.type === 'bar_gelateria') {
+        this.economy.openBarGelateriaModal(a.building);
+      } else if (a.type === 'officina_repair') {
+        this.economy.openOfficinaModal(a.building);
       }
       return;
     }
 
     // 4. Outdoor on-foot interactions
+    const storyNpc = this.story?.findNearbyStoryNpc(this.player.x, this.player.z);
+    if (storyNpc) {
+      this.story.interactWithCharacter(storyNpc);
+      return;
+    }
     if (Math.hypot(this.player.x - LIDO_KIOSK_POS.x, this.player.z - LIDO_KIOSK_POS.z) < 4.5) {
       const res = this.economy.payFlexible(5, 'Chiosco Lido Valverde');
       if (res.ok) {
@@ -1117,6 +1195,7 @@ class NuovaVitaGame {
       const sp = this.interiors.enterBuilding(b, 0);
       this.player.x = sp.x; this.player.y = sp.y; this.player.z = sp.z;
       this._snapCameraToPlayer();
+      this.story?.notifyEvent('entered_building', b);
       this.syncCloudNow();
       return;
     }
@@ -1202,8 +1281,16 @@ class NuovaVitaGame {
       </div>
     `;
     this.ui.openModal('TV Soggiorno', html, (body) => {
-      body.querySelector('#tv-power').onclick = () => { this.interiors.toggleTv(); this._openTvRemoteModal(); };
-      body.querySelector('#tv-ch1').onclick = () => { this.interiors.tvOn = true; this.interiors.tvChannel = 1; this.sound.playTvClick(); this._openTvRemoteModal(); };
+      body.querySelector('#tv-power').onclick = () => {
+        this.interiors.toggleTv();
+        if (this.interiors.tvOn && this.interiors.tvChannel === 1) this.story?.notifyEvent('tv_ch1_on');
+        this._openTvRemoteModal();
+      };
+      body.querySelector('#tv-ch1').onclick = () => {
+        this.interiors.tvOn = true; this.interiors.tvChannel = 1; this.sound.playTvClick();
+        this.story?.notifyEvent('tv_ch1_on');
+        this._openTvRemoteModal();
+      };
       body.querySelector('#tv-ch2').onclick = () => { this.interiors.tvOn = true; this.interiors.tvChannel = 2; this.sound.playTvClick(); this._openTvRemoteModal(); };
       body.querySelector('#tv-ch3').onclick = () => { this.interiors.tvOn = true; this.interiors.tvChannel = 3; this.sound.playTvClick(); this._openTvRemoteModal(); };
     });
@@ -1296,10 +1383,7 @@ class NuovaVitaGame {
         this.sound.playCrash(0.5);
       }
 
-      const onSidewalk = Math.abs(this.player.x) <= 338 && Math.abs(this.player.z) <= 338 &&
-        Math.abs(this.player.x - Math.round(this.player.x / 66) * 66) > 7.2 &&
-        Math.abs(this.player.z - Math.round(this.player.z / 66) * 66) > 7.2;
-      groundY = getSurfaceHeight(this.player.x, this.player.z) + (onSidewalk ? 0.22 : 0);
+      groundY = getSurfaceHeight(this.player.x, this.player.z);
 
       // Swimming & Diving (#117, #118, #184)
       const wY = waterHeight(this.player.x, this.player.z, this._elapsedSec);
@@ -1374,8 +1458,13 @@ class NuovaVitaGame {
       }
     }
 
-    const nearValverde = Math.hypot(this.player.x - 0, this.player.z - (-900)) < 175;
-    const nearPietralta = Math.hypot(this.player.x - 935, this.player.z - 0) < 175;
+    const nearValverde = Math.hypot(this.player.x - 0, this.player.z - (-880)) < 195;
+    const nearPietralta = Math.hypot(this.player.x - 940, this.player.z - 0) < 195;
+    const nearLingotto = Math.hypot(this.player.x - (-860), this.player.z - 264) < 195;
+
+    // Circular pool recycling: if player is in a city and an out-of-frustum civilian is >185u away, gently recycle near active sidewalks (60..140u)
+    const camFwdX = -Math.sin(this.cameraYaw);
+    const camFwdZ = -Math.cos(this.cameraYaw);
 
     const civList = [];
     for (let i = 0; i < this.npcs.length; i++) {
@@ -1386,7 +1475,7 @@ class NuovaVitaGame {
     }
     civList.sort((a, b) => a.dSq - b.dSq);
     const activeCivSet = new Set();
-    const cap = Math.max(nearValverde || nearPietralta ? 12 : 10, this.maxNpcs || 20);
+    const cap = Math.max((nearValverde || nearPietralta || nearLingotto) ? 12 : 10, this.maxNpcs || 20);
     for (let i = 0; i < Math.min(cap, civList.length); i++) {
       activeCivSet.add(civList[i].n);
     }
@@ -1423,8 +1512,16 @@ class NuovaVitaGame {
       const distP = Math.hypot(this.player.x - n.x, this.player.z - n.z);
       if (n.role === 'police') nearestOfficerDist = Math.min(nearestOfficerDist, distP);
 
-      const zoneForced = (nearValverde && n.zoneTag === 'valverde') || (nearPietralta && n.zoneTag === 'pietralta');
-      if (n.role !== 'police' && !zoneForced && (!activeCivSet.has(n) || distP > 130)) {
+      const zoneForced = (nearValverde && n.zoneTag === 'valverde') || (nearPietralta && n.zoneTag === 'pietralta') || (nearLingotto && n.zoneTag === 'lingotto');
+      if (n.role !== 'police' && !zoneForced && (!activeCivSet.has(n) || distP > 185)) {
+        // Recycle far out-of-frustum Metropoli NPCs back to home when >185u away
+        if (distP > 185) {
+          const dotCam = ((n.x - this.player.x) * camFwdX + (n.z - this.player.z) * camFwdZ) / (distP || 1);
+          if (dotCam < 0.25 && n.walkAxis) {
+            n.x = n.homeX;
+            n.z = n.homeZ;
+          }
+        }
         n.rig.root.visible = false;
         continue;
       }
@@ -1564,12 +1661,12 @@ class NuovaVitaGame {
         continue;
       }
 
-      const onSidewalk = Math.abs(n.x) <= 338 && Math.abs(n.z) <= 338 &&
-        Math.abs(n.x - Math.round(n.x / 66) * 66) > 7.4 &&
-        Math.abs(n.z - Math.round(n.z / 66) * 66) > 7.4;
-      const baseY = getSurfaceHeight(n.x, n.z) + (onSidewalk ? 0.22 : 0);
+      const baseY = getSurfaceHeight(n.x, n.z);
       n.rig.root.position.set(n.x, baseY, n.z);
       n.rig.root.rotation.y = n.yaw;
+      if (n.rig.contactShadow) {
+        n.rig.contactShadow.position.y = 0.035;
+      }
       const actualNpcSpd = dt > 0.0005 ? Math.hypot(n.x - prevNpcX, n.z - prevNpcZ) / dt : 0;
       n.rig.animate(dt, actualNpcSpd, aiming, false, talking);
     }
@@ -1609,7 +1706,7 @@ class NuovaVitaGame {
     this.overtakeRewardCd = Math.max(0, this.overtakeRewardCd - dt);
 
     if (!this.interiors.isIndoors() && !this.tourFlight?.active) {
-      const majorZones = ['Valverde', 'Pietralta', 'Aeroporto', 'Viadotto A4', 'Viadotto A1', 'Costa Sud'];
+      const majorZones = ['Valverde', 'Pietralta', 'Lingotto', 'Zecca di Stato', 'Aeroporto', 'Viadotto A4', 'Viadotto A4 Sud', 'Viadotto A1', 'Costa Sud'];
       if (majorZones.includes(zoneName) && !this.visitedZones.has(zoneName)) {
         this.visitedZones.add(zoneName);
         this.addCash(120);
@@ -1779,6 +1876,19 @@ class NuovaVitaGame {
       if (activeBounds) {
         this._clampCameraInsideBounds(this._camDesired, activeBounds);
       } else {
+        // Wall-collision pullback on foot so camera NEVER clips through buildings or hills
+        for (let step = 1; step <= 6; step++) {
+          const t = step / 6;
+          const sx = this._camTarget.x + (this._camDesired.x - this._camTarget.x) * t;
+          const sz = this._camTarget.z + (this._camDesired.z - this._camTarget.z) * t;
+          const hitTest = this.world.resolveWallCollision(sx, sz, 0.38);
+          if (hitTest.hit) {
+            const safeT = Math.max(0.22, (step - 1) / 6);
+            this._camDesired.x = this._camTarget.x + (this._camDesired.x - this._camTarget.x) * safeT;
+            this._camDesired.z = this._camTarget.z + (this._camDesired.z - this._camTarget.z) * safeT;
+            break;
+          }
+        }
         const minCamY = Math.max(SEA_LEVEL - 2.5, getSurfaceHeight(this._camDesired.x, this._camDesired.z) + 0.9);
         if (!this.isUnderwater && this._camDesired.y < minCamY) this._camDesired.y = minCamY;
       }
@@ -1853,7 +1963,7 @@ class NuovaVitaGame {
         this.ui.input,
         this.player,
         this.state.wantedLevel,
-        isDark || isNight,
+        Boolean(this.weather.isEveningOrNight || isDark || isNight),
         this.weather.weather,
         this.weather.wetness,
         this.npcs
@@ -1880,11 +1990,13 @@ class NuovaVitaGame {
     this.interiors.update(dt, {
       weatherLabel: meta.label,
       wantedLevel: this.state.wantedLevel,
-      timeStr: `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`
+      timeStr: `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`,
+      storyHeadline: this.story?.getTvHeadline?.() || null
     });
     this._updateOutdoorNpcs(dt);
     this.npcAI.update();
     this.activities.update(dt);
+    this.story?.update(dt);
     this._updateMissionCheck(dt);
     this._updateCamera(dt);
 
@@ -1957,7 +2069,7 @@ class NuovaVitaGame {
 
   _renderScene() {
     try {
-      if (this.useComposer && this.composer) {
+      if (this.useComposer && this.composer && this.bloomPass && this.bloomPass.enabled) {
         this.composer.render();
       } else {
         this.renderer.render(this.scene, this.camera);

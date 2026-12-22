@@ -17,8 +17,8 @@ export const GRAPHICS_PRESETS = {
   medium: {
     preset: 'medium',
     pixelRatio: 1.0,
-    bloomEnabled: true,
-    shadowMode: 'base',
+    bloomEnabled: false,
+    shadowMode: 'off',
     viewDistance: 450,
     maxTraffic: 18,
     maxNpcs: 24,
@@ -28,7 +28,7 @@ export const GRAPHICS_PRESETS = {
     preset: 'high',
     pixelRatio: 1.0,         // Crisp 1.0x default to hold 90–120 FPS on 120Hz displays (1.25x/1.5x selectable!)
     bloomEnabled: true,
-    shadowMode: 'base',
+    shadowMode: 'base',      // Optional 1024 shadow map on High preset only
     viewDistance: 620,
     maxTraffic: 26,
     maxNpcs: 34,
@@ -240,10 +240,32 @@ export class GraphicsSettingsManager {
 
   openModal(game, onClose = null) {
     this._onCloseResume = onClose;
+    this._activeGame = game;
     this.isOpen = true;
     this._ensureModalDom(game);
     this._syncControlsToState();
+    this._refreshDiagnostics(game);
     this.modalEl.classList.remove('hidden');
+  }
+
+  _buildDiagnosticsLine(game) {
+    const fps = this.currentFps || 0;
+    const info = game?.renderer?.info?.render;
+    const calls = info ? info.calls : 0;
+    const tris = info ? info.triangles : 0;
+    const preset = this.settings.preset || 'medium';
+    const weather = game?.weather?.weather || 'SERENO';
+    const zone = game?.getCurrentZoneLabel ? game.getCurrentZoneLabel() : 'Metropoli';
+    const px = Math.round(game?.player?.x || 0);
+    const py = Math.round(game?.player?.y || 0);
+    const pz = Math.round(game?.player?.z || 0);
+    return `FPS:${fps} | calls:${calls} | tris:${tris} | preset:${preset} | weather:${weather} | zone:${zone} | pos:(${px},${py},${pz})`;
+  }
+
+  _refreshDiagnostics(game) {
+    if (!this.modalEl) return;
+    const lineEl = this.modalEl.querySelector('#gfx-diag-line');
+    if (lineEl) lineEl.textContent = this._buildDiagnosticsLine(game || this._activeGame);
   }
 
   closeModal() {
@@ -366,7 +388,15 @@ export class GraphicsSettingsManager {
           <input id="gfx-autoq" type="checkbox" class="gfx-toggle" />
         </div>
 
-        <div style="margin-top:16px; display:flex; justify-content:flex-end;">
+        <div style="margin-top:12px; padding:10px; border-radius:10px; background:rgba(15,23,42,0.85); border:1px solid rgba(148,163,184,0.22);">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <span style="font-size:10px; font-weight:700; color:#38bdf8; text-transform:uppercase;">Diagnostica Live</span>
+            <button id="gfx-diag-copy" class="hud-btn" style="min-height:30px; padding:2px 10px; font-size:11px;">Copia</button>
+          </div>
+          <div id="gfx-diag-line" style="font-family:monospace; font-size:11px; color:#cbd5e1; word-break:break-all; user-select:all;">FPS:60</div>
+        </div>
+
+        <div style="margin-top:14px; display:flex; justify-content:flex-end;">
           <button id="gfx-save-close" class="hud-btn primary" style="min-height:44px; padding:0 22px; font-weight:800;">Applica e Chiudi</button>
         </div>
       </div>
@@ -455,6 +485,22 @@ export class GraphicsSettingsManager {
     overlay.querySelector('#gfx-autoq').addEventListener('change', (e) => {
       this.settings.autoQuality = e.target.checked;
       applyUpdate();
+    });
+
+    overlay.querySelector('#gfx-diag-copy').addEventListener('click', () => {
+      const txt = this._buildDiagnosticsLine(this._activeGame || game);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).catch(() => {});
+      }
+      if (game?.ui?.showToast) game.ui.showToast('Diagnostica copiata negli appunti!');
+    });
+
+    overlay.querySelector('#gfx-diag-copy').addEventListener('click', () => {
+      const txt = this._buildDiagnosticsLine(this._activeGame || game);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).catch(() => {});
+      }
+      if (game?.ui?.showToast) game.ui.showToast('Diagnostica copiata negli appunti!');
     });
 
     overlay.querySelector('#gfx-close-x').addEventListener('click', () => this.closeModal());

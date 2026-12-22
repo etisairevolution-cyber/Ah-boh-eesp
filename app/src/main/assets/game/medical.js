@@ -99,6 +99,7 @@ export class MedicalController {
       this.game.addBankMoney(netPay, `Turno Medico/Sanitario Netto`);
       this.game.sound.playCashRegister();
       this.game.ui.showToast(`Stipendio netto +€${netPay} • Tasse -10% (${msg})`);
+      this.game.story?.notifyEvent('work_shift_done');
     } else {
       s.reputation = Math.max(-100, s.reputation - Math.abs(repDelta));
       if ((s.jobId && s.jobId.startsWith('doc_')) || s.jobId === 'nurse_er') {

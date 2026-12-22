@@ -93,6 +93,7 @@ export class EconomyJobsController {
   constructor(game) {
     this.game = game;
     this._marketRobCooldownUntil = 0;
+    this._zeccaVaultCooldownUntil = 0;
     this._selectedPaintNum = PAINT_SWATCHES[0].num;
   }
 
@@ -341,6 +342,7 @@ export class EconomyJobsController {
               if (this.game.state.stats) this.game.state.stats.lavoriCompletati = (this.game.state.stats.lavoriCompletati || 0) + 1;
               this.game.weather.advanceMinutes(5); // Only +5 min (#143)
               this.game.ui.showToast(`Turno finito (${correctCount}/3): +€${pay}${speedBonus ? ' (Bonus velocità +€25!)' : ''}`);
+              this.game.story?.notifyEvent('work_shift_done');
               this.game.ui.closeModal();
               this.game.syncCloudNow();
             }
@@ -368,11 +370,11 @@ export class EconomyJobsController {
     `;
     this.game.ui.openModal(atmLabel, html, (body) => {
       body.querySelector('#atm-dep-100').onclick = () => {
-        if (this.game.spendCash(100)) { this.game.addBankMoney(100, 'Deposito ATM'); this.openAtmModal(atmLabel); }
+        if (this.game.spendCash(100)) { this.game.addBankMoney(100, 'Deposito ATM'); this.game.story?.notifyEvent('bank_deposit', { amount: 100 }); this.openAtmModal(atmLabel); }
       };
       body.querySelector('#atm-dep-all').onclick = () => {
         const amt = Math.floor(s.cashEur);
-        if (amt > 0 && this.game.spendCash(amt)) { this.game.addBankMoney(amt, 'Deposito Totale ATM'); this.openAtmModal(atmLabel); }
+        if (amt > 0 && this.game.spendCash(amt)) { this.game.addBankMoney(amt, 'Deposito Totale ATM'); this.game.story?.notifyEvent('bank_deposit', { amount: amt }); this.openAtmModal(atmLabel); }
       };
       body.querySelector('#atm-wit-100').onclick = () => {
         if (s.bankBalanceEur >= 100) { s.bankBalanceEur -= 100; this.game.addCash(100); this.game.logTransaction('-€100 Prelievo ATM'); this.openAtmModal(atmLabel); }
@@ -409,14 +411,14 @@ export class EconomyJobsController {
     `;
     this.game.ui.openModal('Sportello Bancario', html, (body) => {
       body.querySelector('#dep-100').onclick = () => {
-        if (this.game.spendCash(100)) { this.game.addBankMoney(100, 'Deposito contanti'); this.openBankCounterModal(); }
+        if (this.game.spendCash(100)) { this.game.addBankMoney(100, 'Deposito contanti'); this.game.story?.notifyEvent('bank_deposit', { amount: 100 }); this.openBankCounterModal(); }
       };
       body.querySelector('#dep-200').onclick = () => {
-        if (this.game.spendCash(200)) { this.game.addBankMoney(200, 'Deposito contanti'); this.openBankCounterModal(); }
+        if (this.game.spendCash(200)) { this.game.addBankMoney(200, 'Deposito contanti'); this.game.story?.notifyEvent('bank_deposit', { amount: 200 }); this.openBankCounterModal(); }
       };
       body.querySelector('#dep-all').onclick = () => {
         const amt = Math.floor(s.cashEur);
-        if (amt > 0 && this.game.spendCash(amt)) { this.game.addBankMoney(amt, 'Deposito totale'); this.openBankCounterModal(); }
+        if (amt > 0 && this.game.spendCash(amt)) { this.game.addBankMoney(amt, 'Deposito totale'); this.game.story?.notifyEvent('bank_deposit', { amount: amt }); this.openBankCounterModal(); }
       };
       body.querySelector('#wit-100').onclick = () => {
         if (s.bankBalanceEur >= 100) { s.bankBalanceEur -= 100; this.game.addCash(100); this.game.logTransaction('-€100 Prelievo sportello'); this.openBankCounterModal(); }
@@ -650,33 +652,230 @@ export class EconomyJobsController {
     });
   }
 
-  // --- CITY TOLL GATE / DOGANA MODAL (#222) ---
+  // --- CITY TOLL GATE / DOGANA MODAL (Zero "undefined", €15 entry pass / €5 exit toll) ---
   openTollGateModal(gate) {
+    const cityTitle = gate.city || gate.cityName || gate.name || 'Metropoli';
+    const gateTitle = gate.label || `Dogana ${cityTitle}`;
     const html = `
       <div class="ui-card">
-        <h4>${gate.label} — Pass Dogana / Pedaggio</h4>
-        <p>Paga il pedaggio per aprire la sbarra automatica in sicurezza, oppure passa subito senza pagare (rischio Polizia!).</p>
+        <h4>${gateTitle} — Pass Dogana / Pedaggio</h4>
+        <p>Controllo doganale per <strong>${cityTitle}</strong>. Paga il pass per alzare la sbarra automatica in sicurezza, oppure forza il varco (+1 stella Polizia).</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
-          <button class="ui-btn success" id="toll-in">Ingresso Città — €15</button>
-          <button class="ui-btn" id="toll-out">Uscita Autostrada — €5</button>
+          <button class="ui-btn success" id="toll-in">Pass Ingresso ${cityTitle} — €15</button>
+          <button class="ui-btn" id="toll-out">Pedaggio Uscita — €5</button>
         </div>
       </div>
     `;
-    this.game.ui.openModal(gate.label, html, (body) => {
-      const payGate = (fee) => {
-        const res = this.payFlexible(fee, `Pedaggio ${gate.label}`);
+    this.game.ui.openModal(gateTitle, html, (body) => {
+      const payGate = (fee, isEntry) => {
+        const res = this.payFlexible(fee, `Pedaggio ${cityTitle}`);
         if (res.ok) {
-          gate.paidUntil = performance.now() + 28000;
+          gate.paidUntil = performance.now() * 0.001 + 28;
           gate.openTarget = 1;
+          this.game.state.activeCityPass = isEntry ? cityTitle : '';
           this.game.sound.playCashRegister();
-          this.game.ui.showToast(`Sbarra aperta (-€${fee} • ${res.via}). Buon viaggio!`);
+          this.game.ui.showToast(
+            isEntry
+              ? `Pass ${cityTitle} attivo (-€${fee} • ${res.via}). Sbarra aperta!`
+              : `Pedaggio uscita pagato (-€${fee} • ${res.via}). Buon viaggio!`
+          );
+          this.game.story?.notifyEvent('toll_paid', { city: cityTitle, isEntry });
           this.game.ui.closeModal();
         } else {
-          this.game.ui.showToast('Fondi insufficienti per il pedaggio.');
+          this.game.ui.showToast('Fondi insufficienti (contanti o Carta Banca).');
         }
       };
-      body.querySelector('#toll-in').onclick = () => payGate(15);
-      body.querySelector('#toll-out').onclick = () => payGate(5);
+      body.querySelector('#toll-in').onclick = () => payGate(15, true);
+      body.querySelector('#toll-out').onclick = () => payGate(5, false);
+    });
+  }
+
+  // --- ZECCA DI STATO LINGOTTO: SALA STAMPA BANCONOTE (€180, REP +2) ---
+  openZeccaPrintShiftModal(building) {
+    const s = this.game.state;
+    const html = `
+      <div class="ui-card" style="border-color:rgba(34,197,94,0.5)">
+        <h4>Zecca di Stato Lingotto — Sala Stampa Banconote</h4>
+        <p>Turno Operatore di Stampa: calibra i rulli, controlla la filigrana Euro e avvia il lotto di stampa sicuro. Compenso netto: <strong>€180</strong> + <strong>+2 REP</strong>.</p>
+        <div id="zecca-step-box" style="margin:10px 0;padding:10px;border-radius:10px;background:#0b1220;color:#e2e8f0;font-size:13px">
+          Fase 1/3: Calibra la pressione dei rulli di stampa Euro.
+        </div>
+        <button class="ui-btn success" id="zecca-step-btn">1. Calibra Rulli</button>
+      </div>
+    `;
+    this.game.ui.openModal(building?.name || 'Zecca di Stato — Sala Stampa', html, (body) => {
+      let step = 1;
+      const box = body.querySelector('#zecca-step-box');
+      const btn = body.querySelector('#zecca-step-btn');
+      btn.onclick = () => {
+        if (step === 1) {
+          step = 2;
+          this.game.sound?.playCashRegister();
+          box.textContent = 'Fase 2/3: Verifica ologramma e filigrana di sicurezza sui fogli verdi.';
+          btn.textContent = '2. Controlla Filigrana';
+        } else if (step === 2) {
+          step = 3;
+          this.game.sound?.playCashRegister();
+          box.textContent = 'Fase 3/3: Sigilla i pacchi di banconote e invia al Caveau Blindato!';
+          btn.textContent = '3. Sigilla Lotto (+€180, +2 REP)';
+        } else {
+          this.game.workedToday = true;
+          s.reputation = Math.min(100, (s.reputation || 0) + 2);
+          s.energy = Math.max(0, (s.energy ?? 100) - 12);
+          if (s.stats) s.stats.lavoriCompletati = (s.stats.lavoriCompletati || 0) + 1;
+          this.game.addBankMoney(180, 'Turno Sala Stampa Zecca Lingotto');
+          this.game.weather.advanceMinutes(10);
+          this.game.sound?.playCashRegister();
+          this.game.ui.showToast('Turno Zecca completato! +€180 netti, +2 REP!');
+          this.game.syncCloudNow();
+          this.game.ui.closeModal();
+        }
+      };
+    });
+  }
+
+  // --- ZECCA DI STATO LINGOTTO: CAVEAU BLINDATO HEIST (+€2.500, Allarme, 4★ Wanted, Cooldown 180s) ---
+  openZeccaVaultHeistModal(building) {
+    const s = this.game.state;
+    const now = performance.now();
+    const cdLeft = Math.max(0, Math.ceil((this._zeccaVaultCooldownUntil - now) / 1000));
+    const html = `
+      <div class="ui-card" style="border-color:rgba(239,68,68,0.65)">
+        <h4>Caveau Blindato — Zecca di Stato Lingotto</h4>
+        <p>Forza il caveau blindato contenente lingotti d'oro e banconote fresche di stampa! Bottino: <strong>+€2.500 in contanti</strong>, ma fa scattare l'allarme perimetrale e <strong>4 stelle Wanted</strong>.</p>
+        ${cdLeft > 0 ? `<p class="pill red">Protocollo di sicurezza attivo: attendi ${cdLeft}s prima di un nuovo tentativo.</p>` : ''}
+        <button class="ui-btn danger" id="zecca-heist-go" ${cdLeft > 0 ? 'disabled' : ''}>
+          ${cdLeft > 0 ? `Caveau Sigillato (${cdLeft}s)` : 'Forza Caveau Blindato (+€2.500 • 4★ Wanted)'}
+        </button>
+      </div>
+    `;
+    this.game.ui.openModal(building?.name || 'Caveau Blindato Lingotto', html, (body) => {
+      const btn = body.querySelector('#zecca-heist-go');
+      if (btn && cdLeft <= 0) {
+        btn.onclick = () => {
+          this._zeccaVaultCooldownUntil = performance.now() + 180000;
+          s.cashEur = Math.round((s.cashEur || 0) + 2500);
+          s.reputation = Math.max(-100, (s.reputation || 0) - 15);
+          if (s.stats) s.stats.rapine = (s.stats.rapine || 0) + 1;
+          this.game.logTransaction('+€2500 Colpo Caveau Zecca Lingotto');
+          this.game.addWanted(4);
+          this.game.sound?.playAlarm?.() || this.game.sound?.playCrash?.(0.9);
+          this.game.ui.showToast('ALLARME ZECCA! +€2.500 rubati dal Caveau! Polizia 4★ in arrivo!');
+          this.game.syncCloudNow();
+          this.game.ui.closeModal();
+        };
+      }
+    });
+  }
+
+  // --- VALVERDE BAR / GELATERIA LUNGOMARE ---
+  openBarGelateriaModal(building) {
+    const s = this.game.state;
+    const gelatoPrice = this.getRepAdjustedPrice(12);
+    const espressoPrice = this.getRepAdjustedPrice(8);
+    const html = `
+      <div class="ui-grid">
+        <div class="ui-card">
+          <h4>Specialità Lungomare Valverde ${this.getRepPriceBadge()}</h4>
+          <p>Gelati artigianali ed espresso sul mare per ricaricare energia e salute.</p>
+          <button class="ui-btn success" id="buy-gelato">Coppa Gelato Artigianale (+15 HP, +30 Energia) — €${gelatoPrice}</button>
+          <button class="ui-btn" id="buy-espresso">Caffè Espresso Doppio (+25 Energia) — €${espressoPrice}</button>
+        </div>
+        <div class="ui-card">
+          <h4>Turno Extra Barista</h4>
+          <p>Aiuta al bancone sul lungomare di Valverde: guadagna +€110 netti e +2 REP.</p>
+          <button class="ui-btn secondary" id="work-barista">Completa Turno Barista (+€110)</button>
+        </div>
+      </div>
+    `;
+    this.game.ui.openModal(building?.name || 'Bar Gelateria Valverde', html, (body) => {
+      body.querySelector('#buy-gelato').onclick = () => {
+        const res = this.payFlexible(gelatoPrice, 'Gelato Valverde');
+        if (res.ok) {
+          s.health = Math.min(100, (s.health ?? 100) + 15);
+          s.energy = Math.min(100, (s.energy ?? 100) + 30);
+          this.game.sound?.playCashRegister();
+          this.game.ui.showToast(`Gelato gustato! +15 HP, +30 Energia (${res.via}).`);
+          this.game.ui.closeModal();
+        } else this.game.ui.showToast('Fondi insufficienti.');
+      };
+      body.querySelector('#buy-espresso').onclick = () => {
+        const res = this.payFlexible(espressoPrice, 'Espresso Valverde');
+        if (res.ok) {
+          s.energy = Math.min(100, (s.energy ?? 100) + 25);
+          this.game.sound?.playCashRegister();
+          this.game.ui.showToast(`Espresso! +25 Energia (${res.via}).`);
+          this.game.ui.closeModal();
+        } else this.game.ui.showToast('Fondi insufficienti.');
+      };
+      body.querySelector('#work-barista').onclick = () => {
+        this.game.workedToday = true;
+        s.reputation = Math.min(100, (s.reputation || 0) + 2);
+        s.energy = Math.max(0, (s.energy ?? 100) - 10);
+        this.game.addBankMoney(110, 'Turno Bar Gelateria Valverde');
+        this.game.weather.advanceMinutes(10);
+        this.game.sound?.playCashRegister();
+        this.game.ui.showToast('Turno Barista completato! +€110 netti, +2 REP!');
+        this.game.syncCloudNow();
+        this.game.ui.closeModal();
+      };
+    });
+  }
+
+  // --- PIETRALTA OFFICINA BORGO ---
+  openOfficinaModal(building) {
+    const repairPrice = this.getRepAdjustedPrice(45);
+    const paintPrice = this.getRepAdjustedPrice(35);
+    const html = `
+      <div class="ui-card">
+        <h4>Officina Borgo Pietralta — Riparazione & Verniciatura ${this.getRepPriceBadge()}</h4>
+        <p>Rimetti a nuovo il tuo veicolo più vicino o del garage (100% integrità) e scegli un colore personalizzato.</p>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:10px 0">
+          ${PAINT_SWATCHES.map(sw => `
+            <span class="swatch ${this._selectedPaintNum === sw.num ? 'active' : ''}" data-off-paint="${sw.num}" title="${sw.name}" style="background:${sw.hex}"></span>
+          `).join('')}
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <button class="ui-btn success" id="off-repair">Riparazione Completa 100% HP — €${repairPrice}</button>
+          <button class="ui-btn" id="off-paint">Rivernicia Veicolo — €${paintPrice}</button>
+        </div>
+      </div>
+    `;
+    this.game.ui.openModal(building?.name || 'Officina Borgo Pietralta', html, (body) => {
+      body.querySelectorAll('[data-off-paint]').forEach(sw => {
+        sw.onclick = () => {
+          this._selectedPaintNum = Number(sw.getAttribute('data-off-paint'));
+          this.openOfficinaModal(building);
+        };
+      });
+      body.querySelector('#off-repair').onclick = () => {
+        const res = this.payFlexible(repairPrice, 'Riparazione Officina Borgo');
+        if (res.ok) {
+          for (const v of this.game.vehicles.vehicles) {
+            if (!v.ai) v.hp = v.maxHp || 100;
+          }
+          this.game.sound?.playCashRegister();
+          this.game.ui.showToast(`Veicoli riparati al 100% (-€${repairPrice} • ${res.via})!`);
+          this.game.ui.closeModal();
+        } else this.game.ui.showToast('Fondi insufficienti.');
+      };
+      body.querySelector('#off-paint').onclick = () => {
+        const res = this.payFlexible(paintPrice, 'Verniciatura Officina Borgo');
+        if (res.ok) {
+          const target = this.game.vehicles.findNearestVehicle(building.entryX, building.entryZ, 45);
+          if (target && target.bodyGroup) {
+            target.bodyGroup.traverse((obj) => {
+              if (obj.isMesh && obj.material && obj.material.color && obj.material.opacity === 1) {
+                obj.material = obj.material.clone();
+                obj.material.color.setHex(this._selectedPaintNum);
+              }
+            });
+          }
+          this.game.sound?.playCashRegister();
+          this.game.ui.showToast(`Verniciatura completata (-€${paintPrice} • ${res.via})!`);
+          this.game.ui.closeModal();
+        } else this.game.ui.showToast('Fondi insufficienti.');
+      };
     });
   }
 

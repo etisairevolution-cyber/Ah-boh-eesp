@@ -1,6 +1,7 @@
 import { computePayroll, evaluateLeaveReason, PROPERTIES_CATALOG } from './economy_jobs.js';
 import { WEATHER_STATES, WEATHER_META } from './weather.js';
 import { RACES_CATALOG } from './activities.js';
+import { STORY_CHAPTERS, STORY_MISSIONS, STORY_CHARACTERS } from './story.js';
 
 // MetroPhone OS (#140, #153-#156, #185, #186):
 // - GPS city filter chips + live 1.0s distance refresh while open
@@ -72,6 +73,7 @@ export class SmartphoneController {
     this.clockEl.textContent = parts.formatted;
 
     const tabs = [
+      { id: 'story', label: '⭐ Storia' },
       { id: 'gps', label: '🗺 GPS' },
       { id: 'garage', label: '🏠 Casa & Garage' },
       { id: 'work', label: '💼 Lavoro' },
@@ -92,13 +94,116 @@ export class SmartphoneController {
       };
     });
 
-    if (this.activeTab === 'gps') this._renderGps();
+    if (this.activeTab === 'story') this._renderStory();
+    else if (this.activeTab === 'gps') this._renderGps();
     else if (this.activeTab === 'garage') this._renderHomesAndGarage();
     else if (this.activeTab === 'work') this._renderWork();
     else if (this.activeTab === 'bank') this._renderBank();
     else if (this.activeTab === 'services') this._renderServices();
     else if (this.activeTab === 'weather') this._renderWeather();
     else if (this.activeTab === 'stats') this._renderStats();
+  }
+
+  _renderStory() {
+    const story = this.game.story;
+    const st = story?.st || this.game.state.story || {};
+    const pct = story ? story.getProgressPercent() : 0;
+    const curM = story ? story.getCurrentMission() : null;
+    const curStep = story ? story.getCurrentStep() : null;
+    const completed = st.completedMissions || [];
+    const met = st.metCharacters || [];
+
+    const factionBadge = st.storyChoice === 'legal'
+      ? '<span class="pill cyan">Fazione: Polizia (Legale)</span>'
+      : st.storyChoice === 'criminal'
+        ? '<span class="pill red">Fazione: Don Valli (Criminale)</span>'
+        : '<span class="pill">Fazione: Indeciso (Bivio al Cap. 3)</span>';
+
+    const endingBadge = st.endingUnlocked === 'hero_of_island'
+      ? '<span class="pill green">🏆 Finale A: Eroe dell\'Isola</span>'
+      : st.endingUnlocked === 'king_of_vault'
+        ? '<span class="pill">👑 Finale B: Re del Caveau</span>'
+        : '';
+
+    this.bodyEl.innerHTML = `
+      <div class="ui-card" style="border-color:rgba(245,158,11,0.55)">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+          <h4>⭐ Campagna "L'Isola d'Oro"</h4>
+          <span class="mono" style="font-size:13px;font-weight:800;color:#f59e0b">${pct}% (${completed.length}/${STORY_MISSIONS.length})</span>
+        </div>
+        <div style="width:100%;height:8px;border-radius:99px;background:rgba(255,255,255,0.12);overflow:hidden;margin:4px 0">
+          <div style="width:${pct}%;height:100%;background:linear-gradient(90deg,#f59e0b,#38bdf8)"></div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:2px 0">
+          ${factionBadge}
+          ${endingBadge}
+          ${st.flightLicense ? '<span class="pill green">✈ Brevetto di Volo</span>' : ''}
+        </div>
+        ${curM ? `
+          <div style="background:#0b1220;padding:9px 11px;border-radius:10px;border:1px solid rgba(56,189,248,0.35);margin-top:4px">
+            <div style="font-size:11px;color:#f59e0b;font-weight:800">MISSIONE ATTIVA • CAP.${curM.chapter} • ${curM.id} ${curM.title}</div>
+            <div style="font-size:12px;color:#f8fafc;margin-top:3px">${curStep ? curStep.label : curM.summary}</div>
+          </div>
+        ` : `
+          <div style="background:#0b1220;padding:9px 11px;border-radius:10px;border:1px solid rgba(34,197,94,0.45);margin-top:4px">
+            <div style="font-size:12px;color:#86efac;font-weight:800">Campagna completata! Modalità Libera Post-Storia attiva.</div>
+          </div>
+        `}
+        <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:6px">
+          ${curM ? '<button class="ui-btn secondary" id="story-btn-gps">📍 Imposta GPS Obiettivo</button>' : ''}
+          ${curM && curM.id === 'M1.1' && st.currentStepIndex === 0 ? '<button class="ui-btn success" id="story-btn-call-marco">📞 Chiama Marco Bellini</button>' : ''}
+          ${!st.endingUnlocked ? `<button class="ui-btn ${st.freeRoamPause ? 'success' : 'secondary'}" id="story-btn-freeroam">${st.freeRoamPause ? '▶ Riprendi Campagna Storia' : '⏸ Esplorazione Libera (Pausa Missione)'}</button>` : ''}
+          ${curM ? '<button class="ui-btn danger" id="story-btn-retry">🔄 Riprova Missione</button>' : ''}
+        </div>
+      </div>
+
+      <div class="ui-card">
+        <h4>📖 Diario Capitoli (5 Capitoli • 15 Missioni)</h4>
+        ${STORY_CHAPTERS.map(ch => `
+          <div style="margin-top:6px;padding:8px 10px;border-radius:10px;background:#0b1220;border:1px solid rgba(148,163,184,0.2)">
+            <div style="font-size:12px;font-weight:800;color:#38bdf8">${ch.title} <span style="color:#94a3b8;font-weight:600">(${ch.area})</span></div>
+            ${ch.missions.map(mId => {
+              const m = STORY_MISSIONS.find(x => x.id === mId);
+              if (!m) return '';
+              const isDone = completed.includes(m.id);
+              const isAct = curM && curM.id === m.id;
+              const icon = isDone ? '✓' : (isAct ? '▶' : '•');
+              const col = isDone ? '#4ade80' : (isAct ? '#f59e0b' : '#94a3b8');
+              return `<div style="font-size:11.5px;margin-top:4px;color:${col}"><strong>${icon} ${m.id} ${m.title}</strong> — <span style="color:#cbd5e1">${m.summary}</span></div>`;
+            }).join('')}
+          </div>
+        `).join('')}
+      </div>
+
+      <div class="ui-card">
+        <h4>🎭 Personaggi Incontrati (${met.length}/${STORY_CHARACTERS.length})</h4>
+        <div class="ui-grid" style="margin-top:4px">
+          ${STORY_CHARACTERS.map(c => {
+            const seen = met.includes(c.id);
+            return `
+              <div class="ui-card" style="background:#0b1220;border-color:${seen ? c.accent : 'rgba(148,163,184,0.22)'}">
+                <span class="pill ${seen ? 'green' : ''}">${seen ? 'Incontrato' : 'Da incontrare'}</span>
+                <h4 style="color:${c.accent}">${c.name}</h4>
+                <p><strong style="color:#e2e8f0">${c.role}</strong><br/>📍 ${c.location}</p>
+                <p style="margin-top:3px">${seen ? c.bio : 'Esplora l\'isola o segui la Campagna Storia per incontrarlo.'}</p>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+
+    const gpsBtn = this.bodyEl.querySelector('#story-btn-gps');
+    if (gpsBtn) gpsBtn.onclick = () => { story?.setGpsToCurrentObjective(true); this.close(); };
+
+    const marcoBtn = this.bodyEl.querySelector('#story-btn-call-marco');
+    if (marcoBtn) marcoBtn.onclick = () => { this.close(); story?._queueMarcoIntroCall(); };
+
+    const freeBtn = this.bodyEl.querySelector('#story-btn-freeroam');
+    if (freeBtn) freeBtn.onclick = () => { story?.toggleFreeRoam(); this.render(); };
+
+    const retryBtn = this.bodyEl.querySelector('#story-btn-retry');
+    if (retryBtn) retryBtn.onclick = () => { story?.retryCurrentMission(); this.close(); };
   }
 
   _renderGps() {
@@ -114,10 +219,12 @@ export class SmartphoneController {
       { name: 'Hangar Aperto & 4 Velivoli', city: 'Costa/Aeroporto', x: -195, z: 495 },
       { name: 'Lido Valverde & Pontile Barche', city: 'Valverde', x: -46, z: -1042 },
       { name: 'Faro Costiero & Scogliera', city: 'Costa/Aeroporto', x: 635, z: 525 },
-      { name: 'Viadotto A4 (2+2 Corsie)', city: 'Pietralta', x: 585, z: 0 }
+      { name: 'Viadotto A4 (2+2 Corsie)', city: 'Pietralta', x: 585, z: 0 },
+      { name: 'Viadotto A4 Sud (verso Lingotto)', city: 'Lingotto', x: -560, z: 235 },
+      { name: 'Piazza della Moneta — Lingotto', city: 'Lingotto', x: -860, z: 264 }
     ];
 
-    const filters = ['Tutti', 'Metropoli', 'Valverde', 'Pietralta', 'Costa/Aeroporto'];
+    const filters = ['Tutti', 'Metropoli', 'Valverde', 'Pietralta', 'Lingotto', 'Costa/Aeroporto'];
     const matchesFilter = (p) => {
       if (this.gpsFilter === 'Tutti') return true;
       if (this.gpsFilter === 'Costa/Aeroporto') return p.city.includes('Costa') || p.city.includes('Aeroporto');
@@ -335,8 +442,11 @@ export class SmartphoneController {
       </div>
     `;
     this.bodyEl.querySelector('#mb-dep100').onclick = () => {
-      if (this.game.spendCash(100)) { this.game.addBankMoney(100, 'Deposito Mobile'); this.render(); }
-      else this.game.ui.showToast('Contanti insufficienti.');
+      if (this.game.spendCash(100)) {
+        this.game.addBankMoney(100, 'Deposito Mobile');
+        this.game.story?.notifyEvent('bank_deposit', { amount: 100 });
+        this.render();
+      } else this.game.ui.showToast('Contanti insufficienti.');
     };
     this.bodyEl.querySelector('#mb-wit100').onclick = () => {
       if (s.bankBalanceEur >= 100) { s.bankBalanceEur -= 100; this.game.addCash(100); this.game.logTransaction('-€100 Prelievo Mobile'); this.render(); }

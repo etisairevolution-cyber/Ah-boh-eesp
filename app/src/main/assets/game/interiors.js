@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { createHumanoidRig } from './vehicles.js';
+import { getLambertMaterial } from './materials.js';
+import { getLambertMaterial } from './materials.js';
 
 // Anti-Clipping Multi-Room Interiors (#141-#152, #198, #200, #201, #207)
 // - THREE.DoubleSide on ALL walls/floors/ceilings/partitions + outer opaque containment shell
@@ -95,9 +97,10 @@ export class InteriorSystem {
     this._tvTimer = 0;
     this._tvAnimT = 0;
 
-    // Shower particle spray feedback
+    // Shower particle spray & Zecca printing rollers
     this.showerSpray = null;
     this.showerTimer = 0;
+    this.zeccaRollers = [];
 
     this._tileFloorTex = makeFloorTexture('tile', '#293548', '#172030');
     this._clinicFloorTex = makeFloorTexture('tile', '#cbd5e1', '#94a3b8');
@@ -161,6 +164,7 @@ export class InteriorSystem {
     this.tvMesh = null;
     this.showerSpray = null;
     this.showerTimer = 0;
+    this.zeccaRollers = [];
   }
 
   toggleTv() {
@@ -222,31 +226,18 @@ export class InteriorSystem {
   }
 
   _buildShell(cx, cy, cz, w, h, d, wallColor, floorTex, accentColor = 0x38bdf8, panoramicGlass = false, openRoof = false) {
-    const floorMat = new THREE.MeshStandardMaterial({
+    const floorMat = new THREE.MeshLambertMaterial({
       map: floorTex,
-      roughness: 0.78,
-      metalness: 0.06,
       side: THREE.DoubleSide
     });
-    const wallMat = new THREE.MeshStandardMaterial({
-      color: wallColor,
-      roughness: 0.78,
-      metalness: 0.05,
-      side: THREE.DoubleSide
-    });
-    const trimMat = new THREE.MeshStandardMaterial({
-      color: accentColor,
-      roughness: 0.5,
-      metalness: 0.25,
-      side: THREE.DoubleSide
-    });
-    const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x93c5fd, transparent: true, opacity: 0.22, roughness: 0.08, metalness: 0.1, side: THREE.DoubleSide
-    });
+    const wallMat = getLambertMaterial(wallColor, { side: THREE.DoubleSide });
+    const trimMat = getLambertMaterial(accentColor, { side: THREE.DoubleSide });
+    const glassMat = getLambertMaterial(0x93c5fd, { transparent: true, opacity: 0.24, side: THREE.DoubleSide });
 
     const floor = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 0.4, d + 0.6), floorMat);
     floor.position.set(cx, cy - 0.2, cz);
-    floor.receiveShadow = true;
+    floor.receiveShadow = false;
+    floor.castShadow = false;
     this.interiorGroup.add(floor);
 
     if (!openRoof) {
@@ -316,7 +307,7 @@ export class InteriorSystem {
   _addPartitionWall(x, cy, z, w, h, d, color = 0xd6d3d1) {
     const m = new THREE.Mesh(
       new THREE.BoxGeometry(w, h, d),
-      new THREE.MeshStandardMaterial({ color, roughness: 0.78, side: THREE.DoubleSide })
+      getLambertMaterial(color, { side: THREE.DoubleSide })
     );
     m.position.set(x, cy + h / 2, z);
     this.interiorGroup.add(m);
@@ -325,15 +316,15 @@ export class InteriorSystem {
 
   _addExitDoorFrame(cx, cy, cz, d) {
     const zDoor = cz + d / 2 - 0.25;
-    const frameMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.5, roughness: 0.4, side: THREE.DoubleSide });
-    const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.38, roughness: 0.1, side: THREE.DoubleSide });
+    const frameMat = getLambertMaterial(0x0f172a, { side: THREE.DoubleSide });
+    const glassMat = getLambertMaterial(0x38bdf8, { transparent: true, opacity: 0.36, side: THREE.DoubleSide });
     const door = new THREE.Mesh(new THREE.BoxGeometry(3.4, 3.2, 0.16), glassMat);
     door.position.set(cx, cy + 1.6, zDoor);
     const topBar = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.28, 0.3), frameMat);
     topBar.position.set(cx, cy + 3.3, zDoor);
     const sign = new THREE.Mesh(
       new THREE.BoxGeometry(2.1, 0.65, 0.12),
-      new THREE.MeshStandardMaterial({ map: this._exitSignTex, emissiveMap: this._exitSignTex, emissive: 0x22c55e, emissiveIntensity: 0.85, side: THREE.DoubleSide })
+      new THREE.MeshLambertMaterial({ map: this._exitSignTex, emissiveMap: this._exitSignTex, emissive: 0x22c55e, emissiveIntensity: 0.85, side: THREE.DoubleSide })
     );
     sign.position.set(cx, cy + 3.9, zDoor - 0.08);
     this.interiorGroup.add(door, topBar, sign);
@@ -342,12 +333,12 @@ export class InteriorSystem {
   _addPottedPlant(x, y, z) {
     const pot = new THREE.Mesh(
       new THREE.CylinderGeometry(0.38, 0.28, 0.62, 10),
-      new THREE.MeshStandardMaterial({ color: 0x9a3412, roughness: 0.8 })
+      getLambertMaterial(0x9a3412)
     );
     pot.position.set(x, y + 0.31, z);
     const bush = new THREE.Mesh(
       new THREE.DodecahedronGeometry(0.55, 1),
-      new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.85 })
+      getLambertMaterial(0x15803d)
     );
     bush.position.set(x, y + 0.95, z);
     this.interiorGroup.add(pot, bush);
@@ -367,23 +358,23 @@ export class InteriorSystem {
   _addDesk(x, y, z, w = 3.2, d = 1.1, color = 0x334155, withMonitor = false) {
     const m = new THREE.Mesh(
       new THREE.BoxGeometry(w, 1.05, d),
-      new THREE.MeshStandardMaterial({ color, roughness: 0.48, metalness: 0.2, side: THREE.DoubleSide })
+      getLambertMaterial(color, { side: THREE.DoubleSide })
     );
     m.position.set(x, y + 0.525, z);
-    m.castShadow = true;
+    m.castShadow = false;
     const top = new THREE.Mesh(
       new THREE.BoxGeometry(w + 0.14, 0.1, d + 0.14),
-      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.35, metalness: 0.3, side: THREE.DoubleSide })
+      getLambertMaterial(0x0f172a, { side: THREE.DoubleSide })
     );
     top.position.set(x, y + 1.08, z);
     this.interiorGroup.add(m, top);
 
     if (withMonitor) {
-      const stand = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.32, 0.14), new THREE.MeshStandardMaterial({ color: 0x475569 }));
+      const stand = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.32, 0.14), getLambertMaterial(0x475569));
       stand.position.set(x, y + 1.24, z - 0.1);
       const scr = new THREE.Mesh(
         new THREE.BoxGeometry(0.95, 0.58, 0.08),
-        new THREE.MeshStandardMaterial({ color: 0x0c4a6e, emissive: 0x38bdf8, emissiveIntensity: 0.75 })
+        new THREE.MeshLambertMaterial({ color: 0x0c4a6e, emissive: 0x38bdf8, emissiveIntensity: 0.75 })
       );
       scr.position.set(x, y + 1.56, z - 0.1);
       this.interiorGroup.add(stand, scr);
@@ -539,7 +530,7 @@ export class InteriorSystem {
     showerBase.position.set(bathX - 0.8, cy + 0.08, bathZ - 1.8);
     const showerGlass = new THREE.Mesh(
       new THREE.BoxGeometry(0.1, 2.3, 1.9),
-      new THREE.MeshPhysicalMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.35, roughness: 0.1, side: THREE.DoubleSide })
+      getLambertMaterial(0xbae6fd, { transparent: true, opacity: 0.35, side: THREE.DoubleSide })
     );
     showerGlass.position.set(bathX + 0.15, cy + 1.2, bathZ - 1.8);
     const showerHead = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 0.08, 10), chromeMat);
@@ -625,24 +616,29 @@ export class InteriorSystem {
       ctx.fillStyle = '#1e3a8a';
       ctx.fillRect(42, 72, 42, 36);
 
-      // Live info panel
+      // Live info panel + Dynamic Story Headline (Section 6.1 & 6.3)
       const wName = liveInfo?.weatherLabel || 'Sereno';
       const wanted = liveInfo?.wantedLevel || 0;
       const timeStr = liveInfo?.timeStr || '14:00';
+      const storyHead = liveInfo?.storyHeadline || null;
       ctx.fillStyle = '#f8fafc';
       ctx.font = 'bold 11px sans-serif';
       ctx.fillText(`METEO: ${wName}`, 120, 52);
       ctx.fillText(`ORA: ${timeStr}`, 120, 70);
-      ctx.fillStyle = wanted > 0 ? '#f87171' : '#4ade80';
-      ctx.fillText(wanted > 0 ? `ALLERTA POLIZIA: ${wanted}★` : 'VIADOTTO A4: SCORREVOLE', 120, 88);
+      ctx.fillStyle = wanted > 0 ? '#f87171' : (storyHead ? '#38bdf8' : '#4ade80');
+      const statusTxt = wanted > 0
+        ? `ALLERTA POLIZIA: ${wanted}★`
+        : (storyHead?.alert || 'VIADOTTO A4: SCORREVOLE');
+      ctx.fillText(statusTxt.slice(0, 22), 120, 88);
 
       // Scrolling news ticker
       ctx.fillStyle = '#f59e0b';
       ctx.fillRect(0, 118, 256, 26);
       ctx.fillStyle = '#0f172a';
       ctx.font = 'bold 11px sans-serif';
-      const ticker = '  VOLO TOUR PANORAMICO APERTO IN AEROPORTO  •  LIDO VALVERDE AFFOLLATO  •  CONCESSIONARIA AUTO APERTA  ';
-      const off = -((t * 48) % 420);
+      const ticker = storyHead?.ticker || '  VOLO TOUR PANORAMICO APERTO IN AEROPORTO  •  LIDO VALVERDE AFFOLLATO  •  CONCESSIONARIA AUTO APERTA  ';
+      const span = Math.max(420, ticker.length * 6.5);
+      const off = -((t * 48) % span);
       ctx.fillText(ticker + ticker, off, 135);
     } else if (this.tvChannel === 2) {
       // Channel 2: 2D Animated Cartoon (bouncing sun, car & hill)
@@ -871,6 +867,312 @@ export class InteriorSystem {
       return;
     }
 
+    // --- ZECCA DI STATO LINGOTTO ("Fabbrica dei Soldi") — 2-Room Closed Anti-Clipping Interior ---
+    if (type === 'zecca') {
+      const W = 28, H = 5.8, D = 24;
+      this._buildShell(cx, cy, cz, W, H, D, 0x1e293b, this._tileFloorTex, 0xf59e0b, false, false);
+      this._addExitDoorFrame(cx, cy, cz, D);
+      this._addInteractMarker(cx, cy, cz + D / 2 - 1.9, 0x22c55e);
+      this.interactables.push({ x: cx, y: cy, z: cz + D / 2 - 1.9, radius: 2.8, label: `Esci da ${b.name}`, action: { type: 'exit' } });
+
+      // Solid armored security partition wall dividing Sala Stampa (South) & Caveau Blindato (North) with central 3.4m doorway
+      const zDiv = cz - 1.4;
+      this._addPartitionWall(cx - 7.8, cy, zDiv, 12.2, H, 0.42, 0x334155);
+      this._addPartitionWall(cx + 7.8, cy, zDiv, 12.2, H, 0.42, 0x334155);
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.8, 0.48), getLambertMaterial(0x0f172a, { side: THREE.DoubleSide }));
+      lintel.position.set(cx, cy + H - 0.9, zDiv);
+      this.interiorGroup.add(lintel);
+
+      // ROOM 1 (South): SALA STAMPA BANCONOTE — 2 industrial banknote printing presses + animated rollers + Euro pallets
+      const steelMat = getLambertMaterial(0x475569);
+      const rollerMat = getLambertMaterial(0xcbd5e1);
+      const euroMat = getLambertMaterial(0x16a34a);
+      const goldMat = getLambertMaterial(0xfacc15);
+      for (const px of [-7.4, 7.4]) {
+        const pressBase = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.35, 3.0), steelMat);
+        pressBase.position.set(cx + px, cy + 0.68, cz + 3.4);
+        const sheet = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.14, 1.8), euroMat);
+        sheet.position.set(cx + px, cy + 1.42, cz + 3.4);
+        const roller1 = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 2.2, 12), rollerMat);
+        roller1.rotation.x = Math.PI / 2;
+        roller1.position.set(cx + px - 1.1, cy + 1.72, cz + 3.4);
+        const roller2 = roller1.clone();
+        roller2.position.x = cx + px + 1.1;
+        this.interiorGroup.add(pressBase, sheet, roller1, roller2);
+        this.zeccaRollers.push(roller1, roller2);
+        this._addSolidBox(cx + px, cz + 3.4, 5.4, 3.2);
+      }
+
+      // Operator console & Director Clara De Santis
+      this._addDesk(cx - 5.2, cy, cz + 0.4, 3.8, 1.0, 0x0f172a, true);
+      this._addNpc(cx - 5.2, cy, cz + 1.6, Math.PI, { shirtColor: 0xe2e8f0, pantsColor: 0x334155, role: 'clerk' });
+      this._addInteractMarker(cx - 5.2, cy, cz + 7.2, 0x22c55e);
+      this.interactables.push({
+        x: cx - 5.2, y: cy, z: cz + 7.2, radius: 3.2,
+        label: 'Sala Stampa Banconote — Turno Operatore (€180, +2 REP)',
+        action: { type: 'zecca_print', building: b }
+      });
+
+      // ROOM 2 (North): CAVEAU BLINDATO — giant circular steel vault door + stacked gold bullion + Euro pallets
+      const vaultDoor = new THREE.Mesh(new THREE.CylinderGeometry(2.55, 2.55, 0.55, 24), getLambertMaterial(0x64748b));
+      vaultDoor.rotation.x = Math.PI / 2;
+      vaultDoor.position.set(cx, cy + 2.65, cz - D / 2 + 0.55);
+      const vaultWheel = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.12, 8, 18), goldMat);
+      vaultWheel.position.set(cx, cy + 2.65, cz - D / 2 + 0.92);
+      const vaultAlert = new THREE.Mesh(
+        new THREE.BoxGeometry(0.55, 0.32, 0.25),
+        new THREE.MeshLambertMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 1.2 })
+      );
+      vaultAlert.position.set(cx, cy + 5.1, cz - D / 2 + 0.45);
+      this.interiorGroup.add(vaultDoor, vaultWheel, vaultAlert);
+
+      // Gold bullion tables & banknote pallets inside Caveau
+      for (const gx of [-8.2, 8.2]) {
+        const pallet = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.95, 2.4), getLambertMaterial(0x1e293b));
+        pallet.position.set(cx + gx, cy + 0.48, cz - 7.4);
+        this.interiorGroup.add(pallet);
+        this._addSolidBox(cx + gx, cz - 7.4, 4.0, 2.6);
+        for (let bIdx = 0; bIdx < 6; bIdx++) {
+          const bar = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.34, 0.46), gx < 0 ? goldMat : euroMat);
+          bar.position.set(cx + gx + ((bIdx % 3) - 1) * 1.05, cy + 1.12 + Math.floor(bIdx / 3) * 0.35, cz - 7.4);
+          this.interiorGroup.add(bar);
+        }
+      }
+      this._addNpc(cx + 4.4, cy, cz - 4.2, 0, { shirtColor: 0x0f172a, pantsColor: 0x0f172a, hatColor: 0x1e3a8a, role: 'police' });
+
+      this._addInteractMarker(cx, cy, cz - 6.8, 0xef4444);
+      this.interactables.push({
+        x: cx, y: cy, z: cz - 6.8, radius: 3.4,
+        label: 'Caveau Blindato Zecca — Forzatura (+€2.500, Allarme 4★)',
+        action: { type: 'zecca_vault', building: b }
+      });
+      return;
+    }
+
+    // --- VALVERDE BAR / GELATERIA LUNGOMARE ---
+    if (type === 'bar_gelateria') {
+      this._buildShell(cx, cy, cz, 22, 5.0, 20, 0xfef3c7, this._villaFloorTex, 0x0ea5e9, false, false);
+      this._addExitDoorFrame(cx, cy, cz, 20);
+      this._addInteractMarker(cx, cy, cz + 8.1, 0x22c55e);
+      this.interactables.push({ x: cx, y: cy, z: cz + 8.1, radius: 2.6, label: `Esci da ${b.name}`, action: { type: 'exit' } });
+
+      // Espresso bar & colorful gelato display counter
+      this._addDesk(cx - 2.6, cy, cz - 4.2, 7.6, 1.3, 0x0369a1, false);
+      const flavors = [0xfef08a, 0xf472b6, 0x86efac, 0x78350f, 0xf8fafc, 0xfb923c];
+      for (let i = 0; i < flavors.length; i++) {
+        const tub = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.32, 0.72), getLambertMaterial(flavors[i]));
+        tub.position.set(cx - 5.4 + i * 1.12, cy + 1.24, cz - 4.2);
+        this.interiorGroup.add(tub);
+      }
+      this._addNpc(cx - 2.6, cy, cz - 5.8, 0, { shirtColor: 0x0ea5e9, pantsColor: 0xf8fafc, role: 'clerk' });
+
+      // Bistro tables
+      for (const [tx, tz] of [[-6.2, 2.2], [5.8, 2.2], [5.8, -3.2]]) {
+        const tbl = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 0.85, 14), getLambertMaterial(0x78350f));
+        tbl.position.set(cx + tx, cy + 0.43, cz + tz);
+        this.interiorGroup.add(tbl);
+        this._addSolidBox(cx + tx, cz + tz, 2.0, 2.0);
+      }
+      this._addPottedPlant(cx - 8.6, cy, cz + 6.8);
+      this._addPottedPlant(cx + 8.6, cy, cz + 6.8);
+
+      this._addInteractMarker(cx - 2.6, cy, cz - 1.8, 0xf59e0b);
+      this.interactables.push({
+        x: cx - 2.6, y: cy, z: cz - 1.8, radius: 3.2,
+        label: 'Bancone Bar & Gelateria — Gelato, Caffè o Turno Barista',
+        action: { type: 'bar_gelateria', building: b }
+      });
+      return;
+    }
+
+    // --- PIETRALTA OFFICINA BORGO ---
+    if (type === 'officina') {
+      this._buildShell(cx, cy, cz, 24, 5.4, 22, 0xd6d3d1, this._tileFloorTex, 0xea580c, false, false);
+      this._addExitDoorFrame(cx, cy, cz, 22);
+      this._addInteractMarker(cx, cy, cz + 9.1, 0x22c55e);
+      this.interactables.push({ x: cx, y: cy, z: cz + 9.1, radius: 2.6, label: `Esci da ${b.name}`, action: { type: 'exit' } });
+
+      // Hydraulic car lift + red tool cabinets + tire rack
+      const liftMat = getLambertMaterial(0xea580c);
+      for (const lx of [-2.4, 2.4]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.36, 3.6, 0.36), liftMat);
+        post.position.set(cx + 4.8 + lx, cy + 1.8, cz - 2.5);
+        this.interiorGroup.add(post);
+      }
+      const liftCar = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.95, 4.4), getLambertMaterial(0x2563eb));
+      liftCar.position.set(cx + 4.8, cy + 1.85, cz - 2.5);
+      this.interiorGroup.add(liftCar);
+      this._addSolidBox(cx + 4.8, cz - 2.5, 5.0, 4.6);
+
+      const cabinet = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.4, 0.9), getLambertMaterial(0xdc2626));
+      cabinet.position.set(cx - 7.5, cy + 0.7, cz - 7.8);
+      this.interiorGroup.add(cabinet);
+      this._addSolidBox(cx - 7.5, cz - 7.8, 3.4, 1.1);
+
+      this._addDesk(cx - 5.2, cy, cz - 2.8, 4.0, 1.1, 0x334155, true);
+      this._addNpc(cx - 5.2, cy, cz - 4.3, 0, { shirtColor: 0xea580c, pantsColor: 0x1e293b, role: 'clerk' });
+      this._addInteractMarker(cx - 5.2, cy, cz - 0.6, 0xea580c);
+      this.interactables.push({
+        x: cx - 5.2, y: cy, z: cz - 0.6, radius: 3.4,
+        label: 'Officina Borgo — Ripara Veicolo (100% HP) & Verniciatura',
+        action: { type: 'officina_repair', building: b }
+      });
+      return;
+    }
+
+    // --- ZECCA DI STATO LINGOTTO ("Fabbrica dei Soldi") — 2-Room Closed Anti-Clipping Interior ---
+    if (type === 'zecca') {
+      const W = 28, H = 5.8, D = 24;
+      this._buildShell(cx, cy, cz, W, H, D, 0x1e293b, this._tileFloorTex, 0xf59e0b, false, false);
+      this._addExitDoorFrame(cx, cy, cz, D);
+      this._addInteractMarker(cx, cy, cz + D / 2 - 1.9, 0x22c55e);
+      this.interactables.push({ x: cx, y: cy, z: cz + D / 2 - 1.9, radius: 2.8, label: `Esci da ${b.name}`, action: { type: 'exit' } });
+
+      // Solid armored security partition wall dividing Sala Stampa (South) & Caveau Blindato (North) with central 3.4m doorway
+      const zDiv = cz - 1.4;
+      this._addPartitionWall(cx - 7.8, cy, zDiv, 12.2, H, 0.42, 0x334155);
+      this._addPartitionWall(cx + 7.8, cy, zDiv, 12.2, H, 0.42, 0x334155);
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.8, 0.48), getLambertMaterial(0x0f172a, { side: THREE.DoubleSide }));
+      lintel.position.set(cx, cy + H - 0.9, zDiv);
+      this.interiorGroup.add(lintel);
+
+      // ROOM 1 (South): SALA STAMPA BANCONOTE — 2 industrial banknote printing presses + animated rollers + Euro pallets
+      const steelMat = getLambertMaterial(0x475569);
+      const rollerMat = getLambertMaterial(0xcbd5e1);
+      const euroMat = getLambertMaterial(0x16a34a);
+      const goldMat = getLambertMaterial(0xfacc15);
+      for (const px of [-7.4, 7.4]) {
+        const pressBase = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.35, 3.0), steelMat);
+        pressBase.position.set(cx + px, cy + 0.68, cz + 3.4);
+        const sheet = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.14, 1.8), euroMat);
+        sheet.position.set(cx + px, cy + 1.42, cz + 3.4);
+        const roller1 = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 2.2, 12), rollerMat);
+        roller1.rotation.x = Math.PI / 2;
+        roller1.position.set(cx + px - 1.1, cy + 1.72, cz + 3.4);
+        const roller2 = roller1.clone();
+        roller2.position.x = cx + px + 1.1;
+        this.interiorGroup.add(pressBase, sheet, roller1, roller2);
+        this.zeccaRollers.push(roller1, roller2);
+        this._addSolidBox(cx + px, cz + 3.4, 5.4, 3.2);
+      }
+
+      // Operator console & Director Clara De Santis
+      this._addDesk(cx - 5.2, cy, cz + 0.4, 3.8, 1.0, 0x0f172a, true);
+      this._addNpc(cx - 5.2, cy, cz + 1.6, Math.PI, { shirtColor: 0xe2e8f0, pantsColor: 0x334155, role: 'clerk' });
+      this._addInteractMarker(cx - 5.2, cy, cz + 7.2, 0x22c55e);
+      this.interactables.push({
+        x: cx - 5.2, y: cy, z: cz + 7.2, radius: 3.2,
+        label: 'Sala Stampa Banconote — Turno Operatore (€180, +2 REP)',
+        action: { type: 'zecca_print', building: b }
+      });
+
+      // ROOM 2 (North): CAVEAU BLINDATO — giant circular steel vault door + stacked gold bullion + Euro pallets
+      const vaultDoor = new THREE.Mesh(new THREE.CylinderGeometry(2.55, 2.55, 0.55, 24), getLambertMaterial(0x64748b));
+      vaultDoor.rotation.x = Math.PI / 2;
+      vaultDoor.position.set(cx, cy + 2.65, cz - D / 2 + 0.55);
+      const vaultWheel = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.12, 8, 18), goldMat);
+      vaultWheel.position.set(cx, cy + 2.65, cz - D / 2 + 0.92);
+      const vaultAlert = new THREE.Mesh(
+        new THREE.BoxGeometry(0.55, 0.32, 0.25),
+        new THREE.MeshLambertMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 1.2 })
+      );
+      vaultAlert.position.set(cx, cy + 5.1, cz - D / 2 + 0.45);
+      this.interiorGroup.add(vaultDoor, vaultWheel, vaultAlert);
+
+      // Gold bullion tables & banknote pallets inside Caveau
+      for (const gx of [-8.2, 8.2]) {
+        const pallet = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.95, 2.4), getLambertMaterial(0x1e293b));
+        pallet.position.set(cx + gx, cy + 0.48, cz - 7.4);
+        this.interiorGroup.add(pallet);
+        this._addSolidBox(cx + gx, cz - 7.4, 4.0, 2.6);
+        for (let bIdx = 0; bIdx < 6; bIdx++) {
+          const bar = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.34, 0.46), gx < 0 ? goldMat : euroMat);
+          bar.position.set(cx + gx + ((bIdx % 3) - 1) * 1.05, cy + 1.12 + Math.floor(bIdx / 3) * 0.35, cz - 7.4);
+          this.interiorGroup.add(bar);
+        }
+      }
+      this._addNpc(cx + 4.4, cy, cz - 4.2, 0, { shirtColor: 0x0f172a, pantsColor: 0x0f172a, hatColor: 0x1e3a8a, role: 'police' });
+
+      this._addInteractMarker(cx, cy, cz - 6.8, 0xef4444);
+      this.interactables.push({
+        x: cx, y: cy, z: cz - 6.8, radius: 3.4,
+        label: 'Caveau Blindato Zecca — Forzatura (+€2.500, Allarme 4★)',
+        action: { type: 'zecca_vault', building: b }
+      });
+      return;
+    }
+
+    // --- VALVERDE BAR / GELATERIA LUNGOMARE ---
+    if (type === 'bar_gelateria') {
+      this._buildShell(cx, cy, cz, 22, 5.0, 20, 0xfef3c7, this._villaFloorTex, 0x0ea5e9, false, false);
+      this._addExitDoorFrame(cx, cy, cz, 20);
+      this._addInteractMarker(cx, cy, cz + 8.1, 0x22c55e);
+      this.interactables.push({ x: cx, y: cy, z: cz + 8.1, radius: 2.6, label: `Esci da ${b.name}`, action: { type: 'exit' } });
+
+      // Espresso bar & colorful gelato display counter
+      this._addDesk(cx - 2.6, cy, cz - 4.2, 7.6, 1.3, 0x0369a1, false);
+      const flavors = [0xfef08a, 0xf472b6, 0x86efac, 0x78350f, 0xf8fafc, 0xfb923c];
+      for (let i = 0; i < flavors.length; i++) {
+        const tub = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.32, 0.72), getLambertMaterial(flavors[i]));
+        tub.position.set(cx - 5.4 + i * 1.12, cy + 1.24, cz - 4.2);
+        this.interiorGroup.add(tub);
+      }
+      this._addNpc(cx - 2.6, cy, cz - 5.8, 0, { shirtColor: 0x0ea5e9, pantsColor: 0xf8fafc, role: 'clerk' });
+
+      // Bistro tables
+      for (const [tx, tz] of [[-6.2, 2.2], [5.8, 2.2], [5.8, -3.2]]) {
+        const tbl = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 0.85, 14), getLambertMaterial(0x78350f));
+        tbl.position.set(cx + tx, cy + 0.43, cz + tz);
+        this.interiorGroup.add(tbl);
+        this._addSolidBox(cx + tx, cz + tz, 2.0, 2.0);
+      }
+      this._addPottedPlant(cx - 8.6, cy, cz + 6.8);
+      this._addPottedPlant(cx + 8.6, cy, cz + 6.8);
+
+      this._addInteractMarker(cx - 2.6, cy, cz - 1.8, 0xf59e0b);
+      this.interactables.push({
+        x: cx - 2.6, y: cy, z: cz - 1.8, radius: 3.2,
+        label: 'Bancone Bar & Gelateria — Gelato, Caffè o Turno Barista',
+        action: { type: 'bar_gelateria', building: b }
+      });
+      return;
+    }
+
+    // --- PIETRALTA OFFICINA BORGO ---
+    if (type === 'officina') {
+      this._buildShell(cx, cy, cz, 24, 5.4, 22, 0xd6d3d1, this._tileFloorTex, 0xea580c, false, false);
+      this._addExitDoorFrame(cx, cy, cz, 22);
+      this._addInteractMarker(cx, cy, cz + 9.1, 0x22c55e);
+      this.interactables.push({ x: cx, y: cy, z: cz + 9.1, radius: 2.6, label: `Esci da ${b.name}`, action: { type: 'exit' } });
+
+      // Hydraulic car lift + red tool cabinets + tire rack
+      const liftMat = getLambertMaterial(0xea580c);
+      for (const lx of [-2.4, 2.4]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.36, 3.6, 0.36), liftMat);
+        post.position.set(cx + 4.8 + lx, cy + 1.8, cz - 2.5);
+        this.interiorGroup.add(post);
+      }
+      const liftCar = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.95, 4.4), getLambertMaterial(0x2563eb));
+      liftCar.position.set(cx + 4.8, cy + 1.85, cz - 2.5);
+      this.interiorGroup.add(liftCar);
+      this._addSolidBox(cx + 4.8, cz - 2.5, 5.0, 4.6);
+
+      const cabinet = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.4, 0.9), getLambertMaterial(0xdc2626));
+      cabinet.position.set(cx - 7.5, cy + 0.7, cz - 7.8);
+      this.interiorGroup.add(cabinet);
+      this._addSolidBox(cx - 7.5, cz - 7.8, 3.4, 1.1);
+
+      this._addDesk(cx - 5.2, cy, cz - 2.8, 4.0, 1.1, 0x334155, true);
+      this._addNpc(cx - 5.2, cy, cz - 4.3, 0, { shirtColor: 0xea580c, pantsColor: 0x1e293b, role: 'clerk' });
+      this._addInteractMarker(cx - 5.2, cy, cz - 0.6, 0xea580c);
+      this.interactables.push({
+        x: cx - 5.2, y: cy, z: cz - 0.6, radius: 3.4,
+        label: 'Officina Borgo — Ripara Veicolo (100% HP) & Verniciatura',
+        action: { type: 'officina_repair', building: b }
+      });
+      return;
+    }
+
     const isClinic = (type === 'hospital' || type === 'er');
     const isWood = (type === 'school' || type === 'gunshop');
     const floorTex = isClinic ? this._clinicFloorTex : isWood ? this._woodFloorTex : this._tileFloorTex;
@@ -1029,8 +1331,8 @@ export class InteriorSystem {
         label: 'Caveau Banca — Avvia Rapina al Caveau (Alto Rischio!)',
         action: { type: 'bank_robbery', building: b }
       });
-    } else if (type === 'market') {
-      const shelfFrameMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.2 });
+    } else if (type === 'market' || type === 'emporio') {
+      const shelfFrameMat = getLambertMaterial(type === 'emporio' ? 0x78350f : 0x1e293b);
       const prodColors = [0xef4444, 0xf59e0b, 0x22c55e, 0x38bdf8, 0xe879f9];
       for (const sx of [-6.8, 0, 6.8]) {
         const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.3, 6.6), shelfFrameMat);
@@ -1097,6 +1399,18 @@ export class InteriorSystem {
       if (this._tvTimer >= 0.1) {
         this._tvTimer = 0;
         this._drawTvScreen(liveInfo);
+      }
+    }
+    // Animate Zecca printing rollers when inside Zecca di Stato Lingotto
+    if (this.zeccaRollers && this.zeccaRollers.length > 0) {
+      for (let i = 0; i < this.zeccaRollers.length; i++) {
+        this.zeccaRollers[i].rotation.y += dt * (i % 2 === 0 ? 4.2 : -4.2);
+      }
+    }
+    // Animate Zecca printing rollers when inside Zecca di Stato Lingotto
+    if (this.zeccaRollers && this.zeccaRollers.length > 0) {
+      for (let i = 0; i < this.zeccaRollers.length; i++) {
+        this.zeccaRollers[i].rotation.y += dt * (i % 2 === 0 ? 4.2 : -4.2);
       }
     }
     // Animate shower spray droplets

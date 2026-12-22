@@ -77,6 +77,20 @@ data class GameSaveEntity(
                 put("raceBestTimes", JSONObject())
                 put("transactions", JSONArray(listOf("+€2.500 Deposito Iniziale")))
                 put("outfitColor", "#1E293B")
+                put("story", JSONObject().apply {
+                    put("active", true)
+                    put("freeRoamPause", false)
+                    put("currentChapter", 1)
+                    put("currentMissionId", "M1.1")
+                    put("currentStepIndex", 0)
+                    put("storyChoice", JSONObject.NULL)
+                    put("completedMissions", JSONArray())
+                    put("metCharacters", JSONArray())
+                    put("endingUnlocked", JSONObject.NULL)
+                    put("missionTimer", 0)
+                    put("introSeen", false)
+                    put("flightLicense", false)
+                })
             }.toString()
         }
 

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { createHumanoidRig } from './vehicles.js';
+import { getLambertMaterial } from './materials.js';
+import { getLambertMaterial } from './materials.js';
 
 // Walkable 3D Commercial Airliner Cabin + Timed 2:00 Guided Island Tour (#214, #215)
 // Features: DoubleSide fuselage shell, 1.4m aisle, 6 rows (1A-6D) with tray tables & overhead bins,
@@ -14,8 +16,8 @@ const TOUR_SEGMENTS = [
   },
   {
     start: 20, end: 50, side: 'left', targetZ: -1.5,
-    title: 'Skyline di Metropoli — Finestrino Sinistro',
-    text: 'Guardate dal finestrino a sinistra: ecco lo skyline di Metropoli con le torri Horizon Corp, l\'Ospedale Centrale e la Galleria.'
+    title: 'Skyline di Metropoli & Lingotto — Finestrino Sinistro',
+    text: 'Guardate dal finestrino a sinistra: lo skyline di Metropoli con le torri Horizon Corp e, oltre il Viadotto A4 Sud, la Zecca di Stato di Lingotto.'
   },
   {
     start: 50, end: 80, side: 'right', targetZ: 1.5,
@@ -98,6 +100,23 @@ export class TourFlightController {
     this.lavDoorAnim = 0;
     this.readingLightOn = false;
 
+    // Performance lock during Tour Flight: cap camera.far = 360 and disable bloom/shadows
+    if (this.game.camera) {
+      this._savedCamFar = this.game.camera.far;
+      this.game.camera.far = 360;
+      this.game.camera.updateProjectionMatrix();
+    }
+    if (this.game.renderer) {
+      this._savedShadowEnabled = this.game.renderer.shadowMap.enabled;
+      this.game.renderer.shadowMap.enabled = false;
+    }
+    if (this.game.bloomPass) {
+      this._savedBloomEnabled = this.game.bloomPass.enabled;
+      this.game.bloomPass.enabled = false;
+    }
+    const fireBtn = document.getElementById('btn-fire');
+    if (fireBtn) fireBtn.style.display = 'none';
+
     this._buildCabin();
 
     // Place player in the front aisle
@@ -129,6 +148,20 @@ export class TourFlightController {
     this.game.sound.stopSpeech();
     this._showSubtitleUI(false);
     this.cleanup();
+
+    // Restore camera.far, shadowMap, bloom, and SPARA button
+    if (this.game.camera && this._savedCamFar) {
+      this.game.camera.far = this._savedCamFar;
+      this.game.camera.updateProjectionMatrix();
+    }
+    if (this.game.renderer && this._savedShadowEnabled !== undefined) {
+      this.game.renderer.shadowMap.enabled = this._savedShadowEnabled;
+    }
+    if (this.game.bloomPass && this._savedBloomEnabled !== undefined) {
+      this.game.bloomPass.enabled = this._savedBloomEnabled;
+    }
+    const fireBtn = document.getElementById('btn-fire');
+    if (fireBtn) fireBtn.style.display = '';
 
     // Disembark outside Airport Terminal apron
     const term = this.game.world.buildings.find(b => b.id === 'coast_airport_terminal');
@@ -177,12 +210,13 @@ export class TourFlightController {
     const H = 2.95;  // Cabin height
     const L = 19.6;  // Cabin length (-9.8 to +9.8)
 
-    const shellMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.65, metalness: 0.08, side: THREE.DoubleSide });
-    const floorMat = new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.85, metalness: 0.04, side: THREE.DoubleSide });
-    const aisleMat = new THREE.MeshStandardMaterial({ color: 0x0f2544, roughness: 0.9, side: THREE.DoubleSide });
-    const seatMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.72, side: THREE.DoubleSide });
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.25, side: THREE.DoubleSide });
-    const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.28, roughness: 0.08, side: THREE.DoubleSide });
+    const shellMat = getLambertMaterial(0xe2e8f0, { side: THREE.DoubleSide });
+    const floorMat = getLambertMaterial(0x1e3a5f, { side: THREE.DoubleSide });
+    const aisleMat = getLambertMaterial(0x0f2544, { side: THREE.DoubleSide });
+    const seatMat = getLambertMaterial(0x1d4ed8, { side: THREE.DoubleSide });
+    const headrestMat = getLambertMaterial(0xf8fafc, { side: THREE.DoubleSide });
+    const trimMat = getLambertMaterial(0x334155, { side: THREE.DoubleSide });
+    const glassMat = getLambertMaterial(0xbae6fd, { transparent: true, opacity: 0.26, side: THREE.DoubleSide });
 
     // Opaque exterior fuselage backup box so camera never sees void gaps
     const floor = new THREE.Mesh(new THREE.BoxGeometry(W + 0.4, 0.3, L + 0.6), floorMat);
@@ -225,17 +259,17 @@ export class TourFlightController {
       this.group.add(bin);
     }
 
-    // Cabin interior lighting
-    const lightFront = new THREE.PointLight(0xfff7ed, 1.45, 20);
-    lightFront.position.set(o.x, o.y + H - 0.35, o.z - 4.0);
-    const lightRear = new THREE.PointLight(0xe0f2fe, 1.35, 20);
-    lightRear.position.set(o.x, o.y + H - 0.35, o.z + 4.0);
-    this.group.add(lightFront, lightRear);
+    // Cabin interior lighting (synced dynamically with exterior day/night)
+    this.cabinLightFront = new THREE.PointLight(0xfff7ed, 1.45, 20);
+    this.cabinLightFront.position.set(o.x, o.y + H - 0.35, o.z - 4.0);
+    this.cabinLightRear = new THREE.PointLight(0xe0f2fe, 1.35, 20);
+    this.cabinLightRear.position.set(o.x, o.y + H - 0.35, o.z + 4.0);
+    this.group.add(this.cabinLightFront, this.cabinLightRear);
 
     // Seatbelt illuminated sign above front bulkhead
     this.seatbeltMesh = new THREE.Mesh(
       new THREE.BoxGeometry(1.35, 0.28, 0.12),
-      new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xf59e0b, emissiveIntensity: 1.2 })
+      new THREE.MeshLambertMaterial({ color: 0xf59e0b, emissive: 0xf59e0b, emissiveIntensity: 1.2 })
     );
     this.seatbeltMesh.position.set(o.x, o.y + H - 0.45, o.z - L / 2 + 0.22);
     this.group.add(this.seatbeltMesh);
@@ -245,36 +279,45 @@ export class TourFlightController {
     this.readingLight.position.set(o.x - 1.5, o.y + 2.25, o.z - 2.3);
     this.group.add(this.readingLight);
 
-    // 6 Rows of passenger seats (1A-6D) — left side (-1.55) & right side (+1.55) leaving 1.4m aisle (-0.7..+0.7)
+    // 6 Rows of INDIVIDUAL SINGLE SEATS (1A, 1B | aisle | 1C, 1D .. 6D) with sculpted headrests & armrests
     const passengerSlots = [
-      { row: 0, side: 1, shirt: 0x0ea5e9 },
-      { row: 2, side: -1, shirt: 0xec4899 },
-      { row: 3, side: 1, shirt: 0x22c55e },
-      { row: 4, side: -1, shirt: 0xf59e0b }
+      { row: 0, seatIdx: 3, shirt: 0x0ea5e9 },
+      { row: 2, seatIdx: 0, shirt: 0xec4899 },
+      { row: 3, seatIdx: 2, shirt: 0x22c55e },
+      { row: 4, seatIdx: 1, shirt: 0xf59e0b }
     ];
+    const seatOffsetsX = [-1.86, -1.16, 1.16, 1.86];
 
     for (let r = 0; r < 6; r++) {
       const rz = o.z - 4.4 + r * 1.95;
-      for (const side of [-1, 1]) {
-        const sx = o.x + side * 1.52;
-        const base = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.45, 0.72), seatMat);
+      for (let si = 0; si < 4; si++) {
+        const sx = o.x + seatOffsetsX[si];
+        const base = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.44, 0.68), seatMat);
         base.position.set(sx, o.y + 0.28, rz);
-        const back = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1.05, 0.2), seatMat);
-        back.position.set(sx, o.y + 0.85, rz + 0.28);
-        const tray = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.06, 0.34), trimMat);
-        tray.position.set(sx, o.y + 0.76, rz - 0.36);
-        this.group.add(base, back, tray);
-        this._addCollider(sx, rz, 1.48, 0.82);
+        const back = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.98, 0.18), seatMat);
+        back.position.set(sx, o.y + 0.84, rz + 0.26);
+        const headrest = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, 0.20), headrestMat);
+        headrest.position.set(sx, o.y + 1.26, rz + 0.24);
+        const armL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.10, 0.52), trimMat);
+        armL.position.set(sx - 0.30, o.y + 0.58, rz + 0.02);
+        const armR = armL.clone();
+        armR.position.x = sx + 0.30;
+        const tray = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.05, 0.30), trimMat);
+        tray.position.set(sx, o.y + 0.74, rz - 0.34);
+        this.group.add(base, back, headrest, armL, armR, tray);
 
-        const pSlot = passengerSlots.find(p => p.row === r && p.side === side);
+        const pSlot = passengerSlots.find(p => p.row === r && p.seatIdx === si);
         if (pSlot) {
           const rig = createHumanoidRig({ shirtColor: pSlot.shirt, pantsColor: 0x1e293b, role: 'civilian' });
-          rig.root.position.set(sx + side * 0.22, o.y + 0.08, rz - 0.05);
-          rig.root.rotation.y = Math.PI; // facing forward
+          rig.root.position.set(sx, o.y + 0.08, rz - 0.04);
+          rig.root.rotation.y = Math.PI;
           this.group.add(rig.root);
           this.passengers.push(rig);
         }
       }
+      // Left & right row colliders leaving clear 1.4m central aisle
+      this._addCollider(o.x - 1.51, rz, 1.44, 0.80);
+      this._addCollider(o.x + 1.51, rz, 1.44, 0.80);
     }
 
     // Player's reserved window seat interactable (Row 2A)
@@ -352,11 +395,11 @@ export class TourFlightController {
     this.attendant.root.position.set(o.x, o.y, o.z - 3.2);
     this.group.add(this.attendant.root);
 
-    // Passing exterior clouds outside cabin windows to convey flying motion
-    const cloudMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.95 });
+    // Passing exterior clouds outside cabin windows — color synced dynamically with day/night (#1b2434 at night!)
+    this._cloudMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
     for (let i = 0; i < 12; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const cl = new THREE.Mesh(new THREE.DodecahedronGeometry(3.2 + (i % 3) * 1.4, 1), cloudMat);
+      const cl = new THREE.Mesh(new THREE.DodecahedronGeometry(3.2 + (i % 3) * 1.4, 1), this._cloudMat);
       cl.scale.set(1.5, 0.55, 1.8);
       cl.position.set(o.x + side * (12 + (i % 4) * 5), o.y + (i % 3 - 1) * 2.5, o.z - 35 + i * 7);
       this.group.add(cl);
@@ -464,6 +507,7 @@ export class TourFlightController {
   _showSubtitleUI(visible) {
     if (!this._subEl) this._subEl = document.getElementById('tour-subtitles');
     if (!this._subEl) return;
+    this._subEl.style.display = visible ? 'block' : 'none';
     this._subEl.classList.toggle('hidden', !visible);
   }
 
@@ -483,10 +527,16 @@ export class TourFlightController {
           <span class="mono" style="font-size:11px;color:#38bdf8" id="tour-timer">${mm}:${ss}</span>
         </div>
         <div style="font-size:12px;line-height:1.35;color:#f8fafc">${seg.text}</div>
-        <div style="margin-top:6px;display:flex;justify-content:flex-end">
+        <div style="margin-top:6px;display:flex;justify-content:flex-end;gap:6px">
+          <button class="ui-btn secondary" id="btn-tour-seat-inline" style="padding:5px 10px;font-size:11px;min-height:36px">${this.seated ? 'Alzati' : 'Siediti (2A)'}</button>
           <button class="ui-btn secondary" id="btn-tour-skip-inline" style="padding:5px 10px;font-size:11px;min-height:36px">Salta all'atterraggio</button>
         </div>
       `;
+      const seatBtn = this._subEl.querySelector('#btn-tour-seat-inline');
+      if (seatBtn) seatBtn.onclick = () => {
+        this.handleAction({ type: 'tour_seat' });
+        seatBtn.textContent = this.seated ? 'Alzati' : 'Siediti (2A)';
+      };
       const skipBtn = this._subEl.querySelector('#btn-tour-skip-inline');
       if (skipBtn) skipBtn.onclick = () => this.skipToLanding();
     }
@@ -554,7 +604,20 @@ export class TourFlightController {
 
     for (const p of this.passengers) p.animate(dt, 0, false, false);
 
-    // Move clouds smoothly past cabin windows
+    // Move clouds smoothly past cabin windows & sync exterior cloud/cabin light with real game hour (#1b2434 at night!)
+    const dayF = this.game.weather?.dayFactor ?? 1.0;
+    if (this._cloudMat) {
+      this._cloudMat.color.setRGB(
+        THREE.MathUtils.lerp(0x1b / 255, 0xf8 / 255, dayF),
+        THREE.MathUtils.lerp(0x24 / 255, 0xfa / 255, dayF),
+        THREE.MathUtils.lerp(0x34 / 255, 0xfc / 255, dayF)
+      );
+    }
+    if (this.cabinLightFront && this.cabinLightRear) {
+      const cabInt = THREE.MathUtils.lerp(0.85, 1.45, dayF);
+      this.cabinLightFront.intensity = cabInt;
+      this.cabinLightRear.intensity = cabInt * 0.92;
+    }
     for (const cl of this.windowClouds) {
       cl.position.z += dt * 18;
       if (cl.position.z > this.origin.z + 45) cl.position.z = this.origin.z - 45;

@@ -1,7 +1,28 @@
 import * as THREE from 'three';
 import {
+  ROAD_Y,
+  getLambertMaterial,
+  getBasicMaterial,
+  getSharedTextures,
+  getSharedRoadMaterials
+} from './materials.js';
+import {
+  CITY_DEFS,
+  HIGHWAY_ZONES,
+  VIADUCT_SPLINES,
+  VIADUCT_SPEC,
+  CURVED_ROADS,
+  ROUNDABOUTS,
+  ROAD_GRAPH,
+  ensureScenicRoadHeights,
+  getViaductInfo,
+  getCurvedRoadInfo as _getCurvedRoadInfoRaw,
+  getUrbanRoadInfo,
+  getTerrainDepressionForRoad
+} from './road_network.js';
+import {
   buildCoastAndAirport,
-  buildHighMountainViaducts,
+  buildSplineViaducts,
   buildCityTollGates,
   TrafficLightSystem
 } from './world_landmarks.js';
@@ -18,241 +39,155 @@ import {
   updateSeaAndFloraAnimation
 } from './world_flora.js';
 
-// Unified Highway & Zone Registry shared by HUD, minimap & overhead portals (#34)
-export const HIGHWAY_ZONES = {
-  A1: { code: 'A1', label: 'Viadotto A1', northText: 'A1 NORD  ↑  VALVERDE', southText: 'A1 SUD  ↑  METROPOLI' },
-  A4: { code: 'A4', label: 'Viadotto A4', eastText: 'A4 EST  ↑  PIETRALTA', westText: 'A4 OVEST  ↑  METROPOLI' },
-  SC: { code: 'SC', label: 'Costiera', southText: 'SC SUD  ↑  AEROPORTO' }
-};
+export { HIGHWAY_ZONES, CURVED_ROADS, VIADUCT_SPLINES, CITY_DEFS, ROAD_GRAPH };
 
-// Smooth cosine ramp helper [0..1]
 function cosineRamp(t) {
   const c = THREE.MathUtils.clamp(t, 0, 1);
   return 0.5 - 0.5 * Math.cos(c * Math.PI);
 }
 
-// Elevated Bridge deck height (Widened 2+2 lane East Cable-Stayed Viaduct & North Arch Viaduct #220)
+// Authoritative spline viaduct deck elevation (delegates to VIADUCT_SPLINES in road_network.js)
 export function getBridgeElevation(x, z) {
-  // 1. East High Cable-Stayed Bridge (A4 Est -> Pietralta, peak y = 28m above datum / 42m above canyon!)
-  if (x >= 345 && x <= 825 && Math.abs(z) <= 14.8) {
-    if (x < 465) return 28 * cosineRamp((x - 345) / 120);
-    if (x <= 705) return 28;
-    return 28 * cosineRamp((825 - x) / 120);
-  }
-  // 2. North Elevated Arch Viaduct (A1 Nord -> Valverde, peak y = 22m above datum / 32m above valley!)
-  if (z <= -345 && z >= -775 && Math.abs(x) <= 14.8) {
-    if (z > -465) return 22 * cosineRamp((-345 - z) / 120);
-    if (z >= -655) return 22;
-    return 22 * cosineRamp((z + 775) / 120);
-  }
-  return null;
-}
-
-// Curved Extraurban Scenic Spline Roads (#221) sampled every 6 units
-function _sampleCurvedSpline(ctrlPts, halfWidth = 6.4) {
-  const curve = new THREE.CatmullRomCurve3(
-    ctrlPts.map(([x, z]) => new THREE.Vector3(x, 0, z)),
-    false,
-    'catmullrom',
-    0.5
-  );
-  const approxLen = curve.getLength();
-  const steps = Math.max(24, Math.round(approxLen / 6));
-  const pts = [];
-  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const p = curve.getPointAt(t);
-    const tan = curve.getTangentAt(t);
-    const len = Math.hypot(tan.x, tan.z) || 1;
-    const tx = tan.x / len, tz = tan.z / len;
-    const nx = -tz, nz = tx;
-    if (p.x < minX) minX = p.x;
-    if (p.x > maxX) maxX = p.x;
-    if (p.z < minZ) minZ = p.z;
-    if (p.z > maxZ) maxZ = p.z;
-    pts.push({ x: p.x, z: p.z, y: 0, tx, tz, nx, nz });
-  }
-  return { pts, halfWidth, minX: minX - halfWidth - 10, maxX: maxX + halfWidth + 10, minZ: minZ - halfWidth - 10, maxZ: maxZ + halfWidth + 10 };
-}
-
-export const CURVED_ROADS = [
-  // Strada Panoramica Ovest: Metropoli Ovest (-330, -198) -> Colline Occidentali -> Valverde Ovest (-105, -880)
-  _sampleCurvedSpline([
-    [-330, -198], [-440, -240], [-495, -390], [-465, -560], [-365, -720], [-235, -835], [-105, -880]
-  ], 6.4),
-  // Strada Costiera Est: Pietralta Sud (940, 105) -> Belvedere Colline Est -> Porto Marina / Aeroporto Est (230, 480)
-  _sampleCurvedSpline([
-    [940, 105], [895, 255], [765, 365], [595, 435], [420, 468], [230, 480]
-  ], 6.4)
-];
-let _curvedHeightsComputed = false;
-function _ensureCurvedRoadHeights() {
-  if (_curvedHeightsComputed) return;
-  _curvedHeightsComputed = true;
-  for (const r of CURVED_ROADS) {
-    const rawY = r.pts.map(p => Math.max(0.18, getGroundHeight(p.x, p.z) + 0.14));
-    // Smooth longitudinal road profile so hills never create jagged steps
-    for (let pass = 0; pass < 4; pass++) {
-      for (let i = 1; i < rawY.length - 1; i++) {
-        rawY[i] = rawY[i - 1] * 0.25 + rawY[i] * 0.5 + rawY[i + 1] * 0.25;
-      }
-    }
-    for (let i = 0; i < r.pts.length; i++) r.pts[i].y = rawY[i];
-  }
+  const info = getViaductInfo(x, z);
+  return info ? info.roadY : null;
 }
 
 export function getCurvedRoadInfo(x, z) {
-  _ensureCurvedRoadHeights();
-  for (let rIdx = 0; rIdx < CURVED_ROADS.length; rIdx++) {
-    const r = CURVED_ROADS[rIdx];
-    if (x < r.minX || x > r.maxX || z < r.minZ || z > r.maxZ) continue;
-    let bestD2 = (r.halfWidth + 0.6) * (r.halfWidth + 0.6);
-    let bestY = null;
-    for (let i = 0; i < r.pts.length - 1; i++) {
-      const a = r.pts[i], b = r.pts[i + 1];
-      const abx = b.x - a.x, abz = b.z - a.z;
-      const abLen2 = abx * abx + abz * abz || 1;
-      const t = THREE.MathUtils.clamp(((x - a.x) * abx + (z - a.z) * abz) / abLen2, 0, 1);
-      const px = a.x + abx * t, pz = a.z + abz * t;
-      const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        bestY = a.y + (b.y - a.y) * t;
-      }
-    }
-    if (bestY !== null) return { onRoad: true, y: bestY };
-  }
-  return null;
+  return _getCurvedRoadInfoRaw(x, z, getGroundHeight);
 }
 
-// Pure ground elevation (organic Mediterranean island surrounded by sloping seabed to SEA_LEVEL - 8, flat cities/airport, twin mountains, canyons)
+// Pure natural island terrain elevation (flat city plateaus for all 4 cities + airport, mountains, canyons, sloping beaches)
 export function getGroundHeight(x, z) {
   const coastDist = getIslandSignedDistance(x, z);
-  // Outside organic island shoreline: smooth sandy slope into Mediterranean seabed (SEA_LEVEL - 8 = -9.6m)
   if (coastDist > 0) {
     const seaT = THREE.MathUtils.clamp(coastDist / 135, 0, 1);
     return THREE.MathUtils.lerp(SEA_LEVEL + 0.12, SEA_LEVEL - 8.0, cosineRamp(seaT));
   }
-  // South sandy beach slope directly below Airport seawall (z > 635)
-  if (z > 635 && x > -360 && x < 275) {
-    const seaT = THREE.MathUtils.clamp((z - 635) / 52, 0, 1);
-    return THREE.MathUtils.lerp(0, SEA_LEVEL - 2.2, seaT);
+  // South sandy beach slope below Airport & Marina seawall (z > 635)
+  if (z > 635 && x > -365 && x < 425) {
+    const seaT = THREE.MathUtils.clamp((z - 635) / 48, 0, 1);
+    return THREE.MathUtils.lerp(0, SEA_LEVEL - 2.4, seaT);
   }
 
   let flatFactor = 1.0;
 
-  // 1. Metropoli 10x10 expanded footprint (-352..352) with clean margin so hills NEVER touch roads
+  // 1. Metropoli 10x10 urban plateau (-352..352)
   const dMetro = Math.max(Math.abs(x) - 352, Math.abs(z) - 352);
-  if (dMetro < 65) {
-    flatFactor = Math.min(flatFactor, THREE.MathUtils.smoothstep(dMetro, 0, 65));
-  }
+  if (dMetro < 65) flatFactor = Math.min(flatFactor, THREE.MathUtils.smoothstep(dMetro, 0, 65));
 
-  // 2. Coastal Airport & Waterfront Promenade plateau (x: -410..360, z: 345..635)
-  const dAir = Math.max(Math.abs(x + 25) - 385, Math.abs(z - 490) - 148);
-  if (dAir < 55) {
-    flatFactor = Math.min(flatFactor, THREE.MathUtils.smoothstep(dAir, 0, 55));
-  }
+  // 2. Coastal Airport & Waterfront plateau (x: -410..420, z: 345..635)
+  const dAir = Math.max(Math.abs(x - 5) - 415, Math.abs(z - 490) - 148);
+  if (dAir < 55) flatFactor = Math.min(flatFactor, THREE.MathUtils.smoothstep(dAir, 0, 55));
 
-  // 3. Valverde expanded North countryside town around (0, -880)
-  const dValv = Math.max(Math.abs(x) - 148, Math.abs(z + 880) - 148);
-  if (dValv < 58) {
-    flatFactor = Math.min(flatFactor, THREE.MathUtils.smoothstep(dValv, 0, 58));
-  }
+  // 3. Valverde 4x4 coastal city plateau around (0, -880)
+  const dValv = Math.max(Math.abs(x) - 166, Math.abs(z + 880) - 166);
+  if (dValv < 58) flatFactor = Math.min(flatFactor, THREE.MathUtils.smoothstep(dValv, 0, 58));
 
-  // 4. Pietralta expanded East countryside town around (940, 0)
-  const dPiet = Math.max(Math.abs(x - 940) - 148, Math.abs(z) - 148);
-  if (dPiet < 58) {
-    flatFactor = Math.min(flatFactor, THREE.MathUtils.smoothstep(dPiet, 0, 58));
-  }
+  // 4. Pietralta 4x4 hilltop town plateau around (940, 0)
+  const dPiet = Math.max(Math.abs(x - 940) - 166, Math.abs(z) - 166);
+  if (dPiet < 58) flatFactor = Math.min(flatFactor, THREE.MathUtils.smoothstep(dPiet, 0, 58));
 
-  // 5. Southern Coastal Highway corridor (x = -66, z = 320..470)
+  // 5. Lingotto 4x4 financial mega-city plateau around (-860, 264)
+  const dLing = Math.max(Math.abs(x + 860) - 166, Math.abs(z - 264) - 166);
+  if (dLing < 58) flatFactor = Math.min(flatFactor, THREE.MathUtils.smoothstep(dLing, 0, 58));
+
+  // 6. Southern Coastal Highway corridor (x = -66, z = 315..475)
   if (z >= 315 && z <= 475) {
     const dSC = Math.abs(x + 66) - 24;
     if (dSC < 36) flatFactor = Math.min(flatFactor, THREE.MathUtils.smoothstep(dSC, 0, 36));
   }
 
-  // Base rolling Italian countryside hills
+  // Rolling Mediterranean hills
   const h1 = Math.sin(x * 0.0068) * Math.cos(z * 0.0068) * 24;
   const h2 = Math.sin(x * 0.015 + 1.2) * Math.sin(z * 0.013 - 0.6) * 10;
   const h3 = Math.cos((x + z) * 0.0042) * 13 + 10;
   let y = Math.max(0, (h1 + h2 + h3) * flatFactor);
 
-  // TWIN DRAMATIC MOUNTAINS flanking the East Cable-Stayed Viaduct (x ~ 585, z ~ ±138)
+  // Twin dramatic mountains flanking Viadotto A4 Est (x ~ 585, z ~ ±142)
   const dMtEN = Math.hypot((x - 585) / 135, (z + 142) / 96);
-  if (dMtEN < 1.25) y += Math.pow(Math.max(0, 1 - dMtEN / 1.25), 1.65) * 92;
-
+  if (dMtEN < 1.25) y += Math.pow(Math.max(0, 1 - dMtEN / 1.25), 1.65) * 90;
   const dMtES = Math.hypot((x - 585) / 135, (z - 142) / 96);
-  if (dMtES < 1.25) y += Math.pow(Math.max(0, 1 - dMtES / 1.25), 1.65) * 86;
+  if (dMtES < 1.25) y += Math.pow(Math.max(0, 1 - dMtES / 1.25), 1.65) * 84;
 
-  // Deep scenic River Canyon carved right under the East High Bridge (x: 420..750, |z| < 74)
-  if (x > 410 && x < 760 && Math.abs(z) < 82) {
+  // Deep canyon gorge carved cleanly beneath Viadotto A4
+  if (x > 410 && x < 760 && Math.abs(z + 8) < 84) {
     const cx = 1 - Math.abs(x - 585) / 175;
-    const cz = 1 - Math.abs(z) / 82;
+    const cz = 1 - Math.abs(z + 8) / 84;
     if (cx > 0 && cz > 0) {
-      const canyonMask = cosineRamp(cx * 1.45) * cosineRamp(cz * 1.35);
-      y = THREE.MathUtils.lerp(y, -13.5, canyonMask);
+      y = THREE.MathUtils.lerp(y, -13.5, cosineRamp(cx * 1.45) * cosineRamp(cz * 1.35));
     }
   }
 
-  // TWIN NORTHERN HILLS flanking the North Arch Viaduct (x ~ ±140, z ~ -560)
-  const dMtNW = Math.hypot((x + 145) / 100, (z + 560) / 130);
-  if (dMtNW < 1.25) y += Math.pow(Math.max(0, 1 - dMtNW / 1.25), 1.65) * 68;
+  // Twin northern hills flanking Viadotto A1 Nord
+  const dMtNW = Math.hypot((x + 145) / 100, (z + 550) / 130);
+  if (dMtNW < 1.25) y += Math.pow(Math.max(0, 1 - dMtNW / 1.25), 1.65) * 66;
+  const dMtNE = Math.hypot((x - 155) / 100, (z + 550) / 130);
+  if (dMtNE < 1.25) y += Math.pow(Math.max(0, 1 - dMtNE / 1.25), 1.65) * 62;
 
-  const dMtNE = Math.hypot((x - 145) / 100, (z + 560) / 130);
-  if (dMtNE < 1.25) y += Math.pow(Math.max(0, 1 - dMtNE / 1.25), 1.65) * 64;
-
-  // Deep valley carved under the North Arch Viaduct (z: -410..-710, |x| < 74)
-  if (z < -405 && z > -715 && Math.abs(x) < 76) {
-    const cz = 1 - Math.abs(z + 560) / 155;
-    const cx = 1 - Math.abs(x) / 76;
+  // Deep valley carved beneath Viadotto A1
+  if (z < -405 && z > -705 && Math.abs(x - 10) < 78) {
+    const cz = 1 - Math.abs(z + 550) / 150;
+    const cx = 1 - Math.abs(x - 10) / 78;
     if (cx > 0 && cz > 0) {
-      const valMask = cosineRamp(cz * 1.45) * cosineRamp(cx * 1.35);
-      y = THREE.MathUtils.lerp(y, -10.0, valMask);
+      y = THREE.MathUtils.lerp(y, -10.0, cosineRamp(cz * 1.45) * cosineRamp(cx * 1.35));
     }
   }
 
-  // Smoothly taper island outer margin down to sandy beach & shoreline (-78..0m inside coast)
+  // Western Valley beneath Viadotto A4 Sud (connecting Metropoli -330,66 -> Lingotto -728,264)
+  if (x < -385 && x > -680 && z > 60 && z < 285) {
+    const dxV = (x + 530) / 145;
+    const dzV = (z - 165) / 92;
+    const dValW = Math.hypot(dxV, dzV);
+    if (dValW < 1.0) {
+      y = THREE.MathUtils.lerp(y, -6.5, cosineRamp(1 - dValW));
+    }
+  }
+
+  // Smooth taper along island coastline down to sandy beach
   if (coastDist > -78) {
     const beachT = THREE.MathUtils.smoothstep(coastDist, -78, 0);
     y = THREE.MathUtils.lerp(y, SEA_LEVEL + 0.12, beachT);
   }
-
   return y;
 }
 
-// Single authoritative surface height (airport tarmac/hangar clamped to 0.06, bridges & curved roads prioritized!)
+// Single authoritative visual top surface height everywhere on the island:
+// - Airport tarmac, runway & open hangar: exact 0.06
+// - Spline 2+2 viaducts: exact roadY + 0.06
+// - Curved scenic roads: exact roadY + 0.06 (asphalt) or roadY + 0.03 (gravel shoulder)
+// - All 4 urban cities: exact roadY + 0.06 (asphalt) or roadY + 0.20 (curbs/sidewalks/blocks)
+// - Natural terrain elsewhere
 export function getSurfaceHeight(x, z) {
-  // Airport tarmac, runway & open main hangar floor strictly flat at 0.06 so aircraft/trucks NEVER sink
   if (x >= -322 && x <= 232 && z >= 446 && z <= 634) {
-    return 0.06;
+    return ROAD_Y.ASPHALT;
   }
-  const gY = getGroundHeight(x, z);
-  const bY = getBridgeElevation(x, z);
-  if (bY !== null) return Math.max(gY, bY);
-  const cr = getCurvedRoadInfo(x, z);
-  if (cr && cr.onRoad) return Math.max(gY, cr.y);
-  return gY;
+  const vInfo = getViaductInfo(x, z);
+  if (vInfo) {
+    return vInfo.roadY + ROAD_Y.ASPHALT;
+  }
+  const uInfo = getUrbanRoadInfo(x, z);
+  if (uInfo) {
+    return uInfo.surfaceY;
+  }
+  const crInfo = getCurvedRoadInfo(x, z);
+  if (crInfo) {
+    return crInfo.surfaceY;
+  }
+  return getGroundHeight(x, z);
 }
 
 export function getTerrainHeight(x, z) {
   return getSurfaceHeight(x, z);
 }
 
-// Authoritative surface material classification for physics grip, splash & footsteps
 export function getSurfaceType(x, z) {
   if (x >= -322 && x <= 232 && z >= 446 && z <= 634) return 'runway';
-  if (getBridgeElevation(x, z) !== null) return 'road';
+  if (getViaductInfo(x, z)) return 'road';
   if (getGroundHeight(x, z) < SEA_LEVEL - 0.12) return 'water';
-  if (getCurvedRoadInfo(x, z)) return 'road';
-  if (Math.abs(x) <= 340 && Math.abs(z) <= 340) {
-    const dx = Math.abs(x - Math.round(x / 66) * 66);
-    const dz = Math.abs(z - Math.round(z / 66) * 66);
-    if (dx <= 7.8 || dz <= 7.8) return 'road';
-  }
-  if (Math.abs(x + 66) <= 12 && z >= 325 && z <= 455) return 'road';
-  if (Math.abs(x) <= 110 && Math.abs(z + 880) <= 110) return 'road';
-  if (Math.abs(x - 940) <= 110 && Math.abs(z) <= 110) return 'road';
+  const uInfo = getUrbanRoadInfo(x, z);
+  if (uInfo) return uInfo.kind === 'road' || uInfo.kind === 'roundabout' ? 'road' : 'sidewalk';
+  const crInfo = getCurvedRoadInfo(x, z);
+  if (crInfo) return crInfo.onRoad ? 'road' : 'gravel';
   if (getIslandSignedDistance(x, z) > -26) return 'sand';
   return 'grass';
 }
@@ -267,178 +202,32 @@ export function getTerrainNormal(x, z, out = _nTmp) {
   return out.set(hL - hR, 2 * e, hD - hU).normalize();
 }
 
-// Short crisp zone names backed by unified HIGHWAY_ZONES registry (#34)
 export function getZoneName(x, z) {
   if (Math.hypot(x - LIDO_KIOSK_POS.x, z - LIDO_KIOSK_POS.z) < 75 || Math.hypot(x - LIDO_DOCK_POS.x, z - LIDO_DOCK_POS.z) < 55) return 'Lido Valverde';
   if (getIslandSignedDistance(x, z) > 8) return 'Mare';
-  if (z > 635 && x > 320 && x < 420) return 'Porto Marina';
+  if (z > 635 && x > 320 && x < 425) return 'Porto Marina';
   if (z > 638) return 'Costa Sud';
   if (z >= 440 && z <= 638 && x >= -340 && x <= 250) return 'Aeroporto';
-  if (Math.abs(x) <= 345 && Math.abs(z) <= 345) {
+  if (Math.abs(x) <= 350 && Math.abs(z) <= 350) {
     const r = Math.hypot(x, z);
     if (r <= 125) return 'Metropoli';
     if (r <= 250) return 'Centro Nord';
     return 'Periferia';
   }
-  if (Math.abs(x) <= 165 && Math.abs(z + 880) <= 165) return 'Valverde';
-  if (Math.abs(x - 940) <= 165 && Math.abs(z) <= 165) return 'Pietralta';
-  if (x >= 345 && x <= 825 && Math.abs(z) <= 28) return HIGHWAY_ZONES.A4.label;
-  if (z <= -345 && z >= -775 && Math.abs(x) <= 28) return HIGHWAY_ZONES.A1.label;
-  if (Math.abs(x + 66) <= 28 && z > 335 && z < 450) return HIGHWAY_ZONES.SC.label;
-  if (getCurvedRoadInfo(x, z)) return 'Strada Panoramica';
+  if (Math.abs(x) <= 170 && Math.abs(z + 880) <= 170) return 'Valverde';
+  if (Math.abs(x - 940) <= 170 && Math.abs(z) <= 170) return 'Pietralta';
+  if (Math.abs(x + 860) <= 170 && Math.abs(z - 264) <= 170) {
+    if (Math.hypot(x + 893, z - 231) < 34) return 'Zecca di Stato';
+    return 'Lingotto';
+  }
+  const vInfo = getViaductInfo(x, z);
+  if (vInfo) return vInfo.viaduct.label;
+  const crInfo = getCurvedRoadInfo(x, z);
+  if (crInfo) return crInfo.road.name;
   return 'Colline';
 }
 
-// --- PROCEDURAL HIGH-DETAIL TEXTURES ---
-
-function makeAsphaltTexture() {
-  const c = document.createElement('canvas');
-  c.width = 256; c.height = 256;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#232831';
-  ctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 5200; i++) {
-    const v = 24 + Math.floor(Math.random() * 28);
-    ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
-    ctx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(42, 42);
-  return tex;
-}
-
-function makeSidewalkTexture() {
-  const c = document.createElement('canvas');
-  c.width = 256; c.height = 256;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#9aa3b2';
-  ctx.fillRect(0, 0, 256, 256);
-  ctx.strokeStyle = '#64748b';
-  ctx.lineWidth = 3;
-  for (let i = 0; i <= 256; i += 64) {
-    ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 256); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(256, i); ctx.stroke();
-  }
-  for (let i = 0; i < 1500; i++) {
-    const v = 132 + Math.floor(Math.random() * 36);
-    ctx.fillStyle = `rgba(${v},${v + 3},${v + 6},0.28)`;
-    ctx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(6, 6);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-// Tempered-glass corporate skyscraper facade texture
-function makeTemperedGlassTexture(tintA = '#0f3d5e', tintB = '#1d6f96') {
-  const c = document.createElement('canvas');
-  c.width = 256; c.height = 512;
-  const ctx = c.getContext('2d');
-  const grad = ctx.createLinearGradient(0, 0, 256, 512);
-  grad.addColorStop(0, tintA);
-  grad.addColorStop(0.5, tintB);
-  grad.addColorStop(1, '#0b253a');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 256, 512);
-
-  // Diagonal sky-reflection sheen bands
-  ctx.fillStyle = 'rgba(186, 230, 253, 0.16)';
-  ctx.beginPath();
-  ctx.moveTo(0, 90); ctx.lineTo(256, 0); ctx.lineTo(256, 75); ctx.lineTo(0, 165);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.moveTo(0, 340); ctx.lineTo(256, 220); ctx.lineTo(256, 290); ctx.lineTo(0, 410);
-  ctx.fill();
-
-  // Horizontal steel floor spandrels + lit executive offices
-  for (let y = 0; y < 512; y += 32) {
-    ctx.fillStyle = '#0b1322';
-    ctx.fillRect(0, y, 256, 5);
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
-    ctx.fillRect(0, y + 5, 256, 2);
-    for (let x = 0; x < 256; x += 32) {
-      if (Math.random() > 0.62) {
-        ctx.fillStyle = 'rgba(224, 242, 254, 0.28)';
-        ctx.fillRect(x + 3, y + 8, 26, 21);
-      }
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.62)';
-      ctx.fillRect(x, y, 3, 32);
-    }
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-// Deterministic hash helper for varied building windows
-function facadeHash(seed, r, c) {
-  const n = Math.sin(seed * 127.1 + r * 311.7 + c * 74.7) * 43758.5453;
-  return n - Math.floor(n);
-}
-
-// Architectural concrete facade texture with 55% dark, warm/cool lit windows & distinct ground-floor storefronts
-function makeConcreteFacadeTexture(baseHex = '#9ca3af', rows = 6, cols = 4, seed = 1) {
-  const c = document.createElement('canvas');
-  c.width = 256; c.height = 256;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = baseHex;
-  ctx.fillRect(0, 0, 256, 256);
-
-  for (let i = 0; i < 1800; i++) {
-    const shade = (i % 2 === 0) ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)';
-    ctx.fillStyle = shade;
-    ctx.fillRect(facadeHash(seed, i, 1) * 256, facadeHash(seed, i, 2) * 256, 3, 3);
-  }
-
-  const padX = 14, padY = 12;
-  const w = (256 - padX * (cols + 1)) / cols;
-  const h = (256 - padY * (rows + 1)) / rows;
-  for (let r = 0; r < rows; r++) {
-    const ry = padY + r * (h + padY);
-    const isGroundFloor = (r === rows - 1);
-    ctx.fillStyle = 'rgba(15,23,42,0.22)';
-    ctx.fillRect(0, ry - 5, 256, 3);
-
-    if (isGroundFloor) {
-      // Distinct architectural ground-floor plinth / shopfront band
-      ctx.fillStyle = 'rgba(30, 41, 59, 0.32)';
-      ctx.fillRect(0, ry - 4, 256, 256 - ry + 4);
-    }
-
-    for (let col = 0; col < cols; col++) {
-      const rx = padX + col * (w + padX);
-      const roll = facadeHash(seed, r, col);
-      let winCol = '#1b2434'; // ~55% dark unlit windows
-      if (isGroundFloor) {
-        winCol = roll > 0.35 ? '#ffd28a' : '#263348';
-      } else if (roll > 0.72) {
-        winCol = '#ffd28a'; // warm lit interior
-      } else if (roll > 0.56) {
-        winCol = '#cfe6ff'; // cool lit office/apartment
-      }
-
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(rx - 2, ry - 2, w + 4, h + 4);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillRect(rx - 3, ry + h + 1, w + 6, 3);
-      ctx.fillStyle = winCol;
-      ctx.fillRect(rx, ry, w, h);
-      ctx.fillStyle = 'rgba(15,23,42,0.45)';
-      ctx.fillRect(rx + w * 0.48, ry, 2, h);
-      ctx.fillRect(rx, ry + h * 0.52, w, 2);
-    }
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-// Auto-scaling sign texture with guaranteed 10% horizontal padding so text NEVER crops!
+// Auto-scaling sign texture with guaranteed 10% horizontal padding so text NEVER truncates
 function makeSignTexture(text, bgHex = '#0f172a', fgHex = '#f59e0b', borderHex = '#38bdf8') {
   const c = document.createElement('canvas');
   c.width = 512; c.height = 128;
@@ -452,9 +241,8 @@ function makeSignTexture(text, bgHex = '#0f172a', fgHex = '#f59e0b', borderHex =
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  // Auto-scale font size to fit strictly inside 80% width (10% padding each side)
   const maxWidth = 512 * 0.80;
-  let fontSize = 38;
+  let fontSize = 36;
   ctx.font = `bold ${fontSize}px sans-serif`;
   while (ctx.measureText(text).width > maxWidth && fontSize > 16) {
     fontSize -= 2;
@@ -462,6 +250,8 @@ function makeSignTexture(text, bgHex = '#0f172a', fgHex = '#f59e0b', borderHex =
   }
   ctx.fillText(text, 256, 65);
   const tex = new THREE.CanvasTexture(c);
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = 4;
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -475,48 +265,43 @@ export class OpenWorld {
     this.staticCircleGrid = new Map();
     this.staticBoxGrid = new Map();
     this.buildings = [];
-    this.buildingAABBs = []; // Full 3D building AABBs for Jet 3-zone collision (#40)
-    this.parkBlocks = [];    // 20-25% of Metropoli blocks reserved as parks, piazzas & parking (#73)
+    this.buildingAABBs = [];
+    this.parkBlocks = [];
     this.slidingDoors = [];
     this.trashPoints = [];
     this.atms = [];
     this.tollGates = [];
+    this.lampPoolMesh = null;
+    this.lampPoolMat = null;
     this.gpsTarget = null;
+    this._cityPlanters = [];
+    this._cityLamps = [];
 
-    // Shared facade texture caches so High-Poly city renders smoothly on mobile GPUs
-    this._glassTexA = makeTemperedGlassTexture('#0d3b66', '#1e78a8');
-    this._glassTexB = makeTemperedGlassTexture('#13293d', '#2a6f97');
-    this._concTextures = [
-      makeConcreteFacadeTexture('#9ca3af', 6, 4, 1),
-      makeConcreteFacadeTexture('#b4a99a', 6, 4, 2),
-      makeConcreteFacadeTexture('#8d99ae', 5, 4, 3),
-      makeConcreteFacadeTexture('#a89f91', 5, 3, 4),
-      makeConcreteFacadeTexture('#cbd5e1', 6, 4, 5),
-      makeConcreteFacadeTexture('#94a3b8', 3, 3, 6)
-    ];
+    this._tex = getSharedTextures();
+    this._rm = getSharedRoadMaterials();
+    this.weather.registerRoadMaterial(this._rm.asphalt);
 
     this._buildTerrain();
-    this._buildRoadsAndSidewalks();
+    this._buildAllFourCitiesRoadNetworks();
     this._buildCurvedScenicRoads();
     this._buildCitiesAndBuildings();
     this._buildPhysicalATMsAndTownDetails();
 
-    // Build High Mountain Cable-Stayed & Arch Viaducts
-    buildHighMountainViaducts(
+    // Build all 4 fluid Catmull-Rom 2+2 spline viaducts (replaces old straight buildHighMountainViaducts)
+    buildSplineViaducts(
       this.scene,
       this.weather,
-      getBridgeElevation,
       getGroundHeight,
       (a, b, c, d, tag) => this._registerStaticBox(a, b, c, d, tag)
     );
 
-    // Build 3 Architectural City Toll / Dogana Gates (#222)
+    // Build 4 Architectural City Toll / Dogana Gates (Metropoli, Valverde, Pietralta, Lingotto)
     this.tollGates = buildCityTollGates(
       this.scene,
       (a, b, c, d, tag) => this._registerStaticBox(a, b, c, d, tag)
     );
 
-    // Build Fenced Coastal International Airport, Open Walkable Hangar, Living Skies & Animated Gates
+    // Build Coastal International Airport, Open Walkable Hangar, Living Skies & Gates
     this.coastAnim = buildCoastAndAirport(
       this,
       this.scene,
@@ -527,7 +312,7 @@ export class OpenWorld {
       (aabb) => this.buildingAABBs.push(aabb)
     );
 
-    // Build Full 360° Mediterranean Sea, Lido Valverde, Outer Buoys, Marina Pier & Coastal Lighthouse
+    // Build Mediterranean Sea Shader, Outer Buoys, Marina Pier, Headland Lighthouse & Lido Valverde
     const seaFeatures = buildMediterraneanSeaAndCoastFeatures(
       this.scene,
       getGroundHeight,
@@ -536,7 +321,7 @@ export class OpenWorld {
     );
     Object.assign(this.coastAnim, seaFeatures);
 
-    // Synchronized 3D Traffic Lights at Metropoli intersections
+    // Synchronized 3D Traffic Lights across ALL 4 CITIES
     this.trafficLights = new TrafficLightSystem(
       this.scene,
       (x, z, r, tag) => this._registerStaticCircle(x, z, r, tag)
@@ -581,10 +366,14 @@ export class OpenWorld {
     }
   }
 
+  // Terrain mesh (buildTerrainMesh) with mandatory road depression (-0.55 within roadHalfWidth + 4.2, soft blend to +6.5)
   _buildTerrain() {
-    const size = 2900;
-    const segs = 192;
-    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+    ensureScenicRoadHeights(getGroundHeight);
+    const width = 3600;
+    const height = 3200;
+    const segsX = 216;
+    const segsZ = 192;
+    const geo = new THREE.PlaneGeometry(width, height, segsX, segsZ);
     geo.rotateX(-Math.PI / 2);
     geo.translate(ISLAND_CENTER_X, 0, ISLAND_CENTER_Z);
     const pos = geo.attributes.position;
@@ -597,29 +386,28 @@ export class OpenWorld {
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
-      const y = getGroundHeight(x, z);
+      const rawY = getGroundHeight(x, z);
+      // Strict depression under ANY road, curve, roundabout, ramp or viaduct approach so grass NEVER pierces asphalt!
+      const y = getTerrainDepressionForRoad(x, z, rawY, getGroundHeight);
       pos.setY(i, y);
 
       const coastDist = getIslandSignedDistance(x, z);
       const nLow = 0.5 + 0.5 * Math.sin(x * 0.011 + Math.cos(z * 0.009) * 1.6);
       const nPatch = 0.5 + 0.5 * Math.cos(x * 0.023 - z * 0.019);
 
-      if (coastDist > -22 || (z > 628 && x > -360 && x < 275)) {
-        // Sandy Mediterranean beach & submerged coastal seabed
+      if (coastDist > -22 || (z > 628 && x > -365 && x < 425)) {
         col.setHex(coastDist > 18 ? 0x6b8799 : 0xd9c293);
-      } else if (y < -4) {
-        col.setHex(0x566473); // rocky canyon gorge walls
-      } else if (y <= 0.18) {
-        // Flat urban grass / natural meadow tint
+      } else if (rawY < -4) {
+        col.setHex(0x566473);
+      } else if (rawY <= 0.18) {
         col.copy(cLush).lerp(cOlive, nLow * 0.65);
-      } else if (y < 24) {
-        // Natural rolling Mediterranean hills (#60: #3e7a34, #5b7f36, #8a7d56)
+      } else if (rawY < 24) {
         col.copy(cLush).lerp(cOlive, nLow);
         if (nPatch > 0.64) col.lerp(cEarth, (nPatch - 0.64) * 1.4);
-      } else if (y < 52) {
+      } else if (rawY < 52) {
         col.copy(cOlive).lerp(cEarth, 0.55 + nLow * 0.25);
       } else {
-        col.setHex(0x868c92); // rocky high mountain peaks
+        col.setHex(0x868c92);
       }
       colors[i * 3] = col.r;
       colors[i * 3 + 1] = col.g;
@@ -629,243 +417,253 @@ export class OpenWorld {
     geo.computeVertexNormals();
 
     const groundTex = makeNaturalGroundTexture();
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = new THREE.MeshLambertMaterial({
       map: groundTex,
-      vertexColors: true,
-      roughness: 0.94,
-      metalness: 0.02
+      vertexColors: true
     });
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
     this.scene.add(mesh);
   }
 
-  _buildRoadsAndSidewalks() {
-    const asphaltTex = makeAsphaltTexture();
-    const roadMat = new THREE.MeshStandardMaterial({
-      map: asphaltTex,
-      color: 0xd8dde6,
-      roughness: 0.88,
-      metalness: 0.04
-    });
-    this.weather.registerRoadMaterial(roadMat);
+  // =========================================================================
+  // UNIFIED URBAN CITY ROAD BUILDER — Applied identically to ALL 4 CITIES:
+  // Metropoli, Valverde, Pietralta & Lingotto!
+  // Removes all legacy simplified 3-line town builders & dark block plates.
+  // Strict Y hierarchy:
+  //   Asphalt: roadY + 0.06 (renderOrder 0)
+  //   Yellow/White lines: roadY + 0.09 (renderOrder 1, polygonOffsetFactor -2)
+  //   Crosswalks & stop lines: roadY + 0.10 (renderOrder 2, polygonOffsetFactor -3)
+  //   Curbs (0.24) + Light Sidewalks (2.20, #b9b5aa): roadY + 0.20
+  //   Streetlamps at roadHalfWidth + 1.15, Sidewalk trees in planters every 18 u
+  // =========================================================================
+  _buildAllFourCitiesRoadNetworks() {
+    const rm = this._rm;
+    const dummy = new THREE.Object3D();
 
-    const lineMat = new THREE.MeshBasicMaterial({
-      color: 0xe2e8f0,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2
-    });
-    const yellowLineMat = new THREE.MeshBasicMaterial({
-      color: 0xf59e0b,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2
-    });
-    const sidewalkTex = makeSidewalkTexture();
-    const sidewalkMat = new THREE.MeshStandardMaterial({ map: sidewalkTex, roughness: 0.82, metalness: 0.04 });
-    const curbMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.74, metalness: 0.1 });
+    const nsYellowPos = [];
+    const ewYellowPos = [];
+    const xwalkStripes = [];
+    const stopLines = [];
+    const curbPads = [];
+    const sidewalkPads = [];
 
-    const addRoad = (x, z, w, l, horizontal, skipCenterLine = false) => {
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, l), roadMat);
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.position.set(x, 0.03, z);
-      mesh.receiveShadow = true;
-      this.scene.add(mesh);
+    const buildCityRoads = (c) => {
+      const indices = c.gridIndices;
+      const minG = indices[0] * c.spacing;
+      const maxG = indices[indices.length - 1] * c.spacing;
+      const spanLen = (maxG - minG) + c.roadHalfWidth * 2;
+      const roadW = c.roadHalfWidth * 2; // 15.2 units (2 full 3.8 lanes each way + margins)
+      const baseY = c.baseY;
 
-      if (!skipCenterLine) {
-        const dash = new THREE.Mesh(
-          new THREE.PlaneGeometry(horizontal ? w : 0.34, horizontal ? 0.34 : l),
-          yellowLineMat
-        );
-        dash.rotation.x = -Math.PI / 2;
-        dash.position.set(x, 0.06, z);
-        this.scene.add(dash);
+      // 1. N-S and E-W Asphalt Avenues at baseY + ROAD_Y.ASPHALT (0.06, renderOrder = 0)
+      for (const idx of indices) {
+        const off = idx * c.spacing;
+        const mNS = new THREE.Mesh(new THREE.PlaneGeometry(roadW, spanLen), rm.asphalt);
+        mNS.rotation.x = -Math.PI / 2;
+        mNS.position.set(c.centerX + off, baseY + ROAD_Y.ASPHALT, c.centerZ);
+        mNS.renderOrder = 0;
+        this.scene.add(mNS);
+
+        const mEW = new THREE.Mesh(new THREE.PlaneGeometry(spanLen, roadW), rm.asphalt);
+        mEW.rotation.x = -Math.PI / 2;
+        mEW.position.set(c.centerX, baseY + ROAD_Y.ASPHALT, c.centerZ + off);
+        mEW.renderOrder = 0;
+        this.scene.add(mEW);
+      }
+
+      // 2. Segmented yellow centerlines broken 1.5 units BEFORE every crosswalk (12.2u from intersection center!)
+      for (const idx of indices) {
+        const roadCoord = idx * c.spacing;
+        for (let j = 0; j < indices.length - 1; j++) {
+          const mid = (indices[j] + 0.5) * c.spacing;
+          nsYellowPos.push({ x: c.centerX + roadCoord, y: baseY + ROAD_Y.LINES, z: c.centerZ + mid });
+          ewYellowPos.push({ x: c.centerX + mid, y: baseY + ROAD_Y.LINES, z: c.centerZ + roadCoord });
+        }
+      }
+
+      // 3. Crosswalks & White Stop Lines at every urban intersection at baseY + ROAD_Y.CROSSWALK (0.10, renderOrder = 2)
+      for (const ix of indices) {
+        for (const iz of indices) {
+          const gx = c.centerX + ix * c.spacing;
+          const gz = c.centerZ + iz * c.spacing;
+          const hasN = iz > indices[0];
+          const hasS = iz < indices[indices.length - 1];
+          const hasW = ix > indices[0];
+          const hasE = ix < indices[indices.length - 1];
+
+          for (let s = -4.8; s <= 4.8; s += 2.4) {
+            if (hasS) xwalkStripes.push({ x: gx + s, y: baseY + ROAD_Y.CROSSWALK, z: gz + 9.2, rot: 0 });
+            if (hasN) xwalkStripes.push({ x: gx + s, y: baseY + ROAD_Y.CROSSWALK, z: gz - 9.2, rot: 0 });
+            if (hasE) xwalkStripes.push({ x: gx + 9.2, y: baseY + ROAD_Y.CROSSWALK, z: gz + s, rot: Math.PI / 2 });
+            if (hasW) xwalkStripes.push({ x: gx - 9.2, y: baseY + ROAD_Y.CROSSWALK, z: gz + s, rot: Math.PI / 2 });
+          }
+          // Stop lines 1.2u behind crosswalk on right-hand approach
+          if (hasS) stopLines.push({ x: gx + 3.6, y: baseY + ROAD_Y.CROSSWALK, z: gz + 11.4, rot: 0 });
+          if (hasN) stopLines.push({ x: gx - 3.6, y: baseY + ROAD_Y.CROSSWALK, z: gz - 11.4, rot: 0 });
+          if (hasE) stopLines.push({ x: gx + 11.4, y: baseY + ROAD_Y.CROSSWALK, z: gz - 3.6, rot: Math.PI / 2 });
+          if (hasW) stopLines.push({ x: gx - 11.4, y: baseY + ROAD_Y.CROSSWALK, z: gz + 3.6, rot: Math.PI / 2 });
+        }
+      }
+
+      // 4. Continuous 4-Sided Raised Light Sidewalks (#b9b5aa) + Beveled Stone Curbs (0.24) at baseY + ROAD_Y.SIDEWALK (0.20)
+      // Block clear inner span = 66 - 2*7.6 = 50.8 -> curb outer = 50.8, sidewalk top = 50.32
+      for (let i = 0; i < indices.length - 1; i++) {
+        for (let j = 0; j < indices.length - 1; j++) {
+          const bx = c.centerX + (indices[i] + 0.5) * c.spacing;
+          const bz = c.centerZ + (indices[j] + 0.5) * c.spacing;
+          curbPads.push({ x: bx, y: baseY + ROAD_Y.SIDEWALK * 0.48, z: bz });
+          sidewalkPads.push({ x: bx, y: baseY + ROAD_Y.SIDEWALK * 0.5, z: bz });
+        }
+      }
+
+      // 5. Streetlamps at roadHalfWidth + 1.15 (8.75 u) & Sidewalk Planter Trees every 18 units on main avenues!
+      const lampOff = c.roadHalfWidth + 1.15;
+      for (let i = 0; i < indices.length; i++) {
+        const roadCoord = indices[i] * c.spacing;
+        for (let j = 0; j < indices.length - 1; j++) {
+          const segStart = c.centerZ + indices[j] * c.spacing;
+          // Streetlamps alternating along N-S avenue (recessed from intersection corners)
+          if (i < indices.length - 1) {
+            this._cityLamps.push({ x: c.centerX + roadCoord + lampOff, y: baseY + ROAD_Y.SIDEWALK, z: segStart + 22, rotY: Math.PI });
+          }
+          if (i > 0) {
+            this._cityLamps.push({ x: c.centerX + roadCoord - lampOff, y: baseY + ROAD_Y.SIDEWALK, z: segStart + 44, rotY: 0 });
+          }
+          // Planter trees every 18 units along inner avenues (at +18, +36, +54 -> clamped to +18, +36, +48 away from crosswalks)
+          if (i > 0 && i < indices.length - 1 && (c.id !== 'Metropoli' || i % 2 === 1)) {
+            for (const along of [18, 36, 48]) {
+              this._cityPlanters.push({ x: c.centerX + roadCoord + lampOff + 0.5, z: segStart + along });
+            }
+          }
+        }
       }
     };
 
-    // 1. EXPANDED METROPOLI 10x10 BLOCKS (11 roads N-S + 11 roads E-W from -330 to +330)
-    // Skip continuous yellow centerlines so they break 1.5m before every crosswalk (#67)
-    for (let i = -5; i <= 5; i++) {
-      const p = i * 66;
-      addRoad(p, 0, 14, 676, false, true);
-      addRoad(0, p, 676, 14, true, true);
+    // Build ALL 4 CITIES with the exact same complete urban builder!
+    for (const key in CITY_DEFS) {
+      buildCityRoads(CITY_DEFS[key]);
     }
 
-    // Instanced segmented yellow centerlines between Metropoli intersections (broken 11.7m from intersection center = 1.5m before crosswalks #67!)
-    const segLen = 66 - 23.4; // 42.6m clean mid-block segment
+    // Instanced segmented yellow centerlines (41.6u segment -> leaves 12.2u clear at intersections = 1.5u before crosswalks!)
+    const segLen = 66 - 24.4;
     const nsSegGeo = new THREE.PlaneGeometry(0.32, segLen);
     nsSegGeo.rotateX(-Math.PI / 2);
     const ewSegGeo = new THREE.PlaneGeometry(segLen, 0.32);
     ewSegGeo.rotateX(-Math.PI / 2);
-    const nsSegPos = [];
-    const ewSegPos = [];
-    for (let i = -5; i <= 5; i++) {
-      const roadC = i * 66;
-      for (let j = -5; j < 5; j++) {
-        const mid = j * 66 + 33;
-        nsSegPos.push({ x: roadC, z: mid });
-        ewSegPos.push({ x: mid, z: roadC });
-      }
-    }
-    const lineDummy = new THREE.Object3D();
-    const nsLines = new THREE.InstancedMesh(nsSegGeo, yellowLineMat, nsSegPos.length);
-    nsSegPos.forEach((p, idx) => {
-      lineDummy.position.set(p.x, 0.06, p.z);
-      lineDummy.rotation.set(0, 0, 0);
-      lineDummy.scale.set(1, 1, 1);
-      lineDummy.updateMatrix();
-      nsLines.setMatrixAt(idx, lineDummy.matrix);
-    });
-    nsLines.instanceMatrix.needsUpdate = true;
-    const ewLines = new THREE.InstancedMesh(ewSegGeo, yellowLineMat, ewSegPos.length);
-    ewSegPos.forEach((p, idx) => {
-      lineDummy.position.set(p.x, 0.06, p.z);
-      lineDummy.updateMatrix();
-      ewLines.setMatrixAt(idx, lineDummy.matrix);
-    });
-    ewLines.instanceMatrix.needsUpdate = true;
-    this.scene.add(nsLines, ewLines);
 
-    // Continuous Raised Sidewalks (+22cm) with crisp beveled stone curb rims on ALL 100 blocks!
-    const metroBlocks = [-297, -231, -165, -99, -33, 33, 99, 165, 231, 297];
-    const padGeo = new THREE.BoxGeometry(51.4, 0.24, 51.4);
-    const curbGeo = new THREE.BoxGeometry(52.1, 0.18, 52.1);
-    const padInst = new THREE.InstancedMesh(padGeo, sidewalkMat, metroBlocks.length * metroBlocks.length);
-    const curbInst = new THREE.InstancedMesh(curbGeo, curbMat, metroBlocks.length * metroBlocks.length);
-    padInst.receiveShadow = true;
-    curbInst.receiveShadow = true;
-    const dummy = new THREE.Object3D();
-    let idx = 0;
-    for (const bx of metroBlocks) {
-      for (const bz of metroBlocks) {
-        dummy.position.set(bx, 0.11, bz);
-        dummy.rotation.set(0, 0, 0);
+    const makeInst = (geo, mat, list, renderOrder = 0) => {
+      if (list.length === 0) return;
+      const im = new THREE.InstancedMesh(geo, mat, list.length);
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(0, p.rot || 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        padInst.setMatrixAt(idx, dummy.matrix);
-        dummy.position.set(bx, 0.09, bz);
-        dummy.updateMatrix();
-        curbInst.setMatrixAt(idx, dummy.matrix);
-        idx++;
+        im.setMatrixAt(i, dummy.matrix);
       }
-    }
-    padInst.instanceMatrix.needsUpdate = true;
-    curbInst.instanceMatrix.needsUpdate = true;
-    this.scene.add(curbInst, padInst);
-
-    // Outer Metropoli Perimeter Raised Sidewalk & Concrete Retaining Embankment (stops hills/grass blending into road!)
-    const addPerimeterStrip = (x, z, w, d) => {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(w, 0.42, d), curbMat);
-      strip.position.set(x, 0.21, z);
-      strip.receiveShadow = true;
-      this.scene.add(strip);
+      im.instanceMatrix.needsUpdate = true;
+      im.renderOrder = renderOrder;
+      im.castShadow = im.receiveShadow = false;
+      im.frustumCulled = true;
+      im.computeBoundingSphere();
+      this.scene.add(im);
     };
-    addPerimeterStrip(-340.5, 0, 6.5, 686); // West embankment
-    addPerimeterStrip(340.5, -178, 6.5, 326); // East N of A4
-    addPerimeterStrip(340.5, 178, 6.5, 326);  // East S of A4
-    addPerimeterStrip(-178, -340.5, 326, 6.5); // North W of A1
-    addPerimeterStrip(178, -340.5, 326, 6.5);  // North E of A1
-    addPerimeterStrip(-212, 340.5, 258, 6.5);  // South W of Airport Hwy
-    addPerimeterStrip(146, 340.5, 390, 6.5);   // South E of Airport Hwy
 
-    // Zebra Crosswalks at Metropoli intersections
-    const stripeGeo = new THREE.PlaneGeometry(0.95, 3.2);
+    makeInst(nsSegGeo, rm.yellowLine, nsYellowPos, 1);
+    makeInst(ewSegGeo, rm.yellowLine, ewYellowPos, 1);
+
+    const stripeGeo = new THREE.PlaneGeometry(0.95, 3.0);
     stripeGeo.rotateX(-Math.PI / 2);
-    const stripeMatrices = [];
-    for (let gx = -264; gx <= 264; gx += 66) {
-      for (let gz = -264; gz <= 264; gz += 66) {
-        for (let s = -4.5; s <= 4.5; s += 2.25) {
-          stripeMatrices.push({ x: gx + s, z: gz + 8.6, rot: 0 });
-          stripeMatrices.push({ x: gx + s, z: gz - 8.6, rot: 0 });
-          stripeMatrices.push({ x: gx + 8.6, z: gz + s, rot: Math.PI / 2 });
-          stripeMatrices.push({ x: gx - 8.6, z: gz + s, rot: Math.PI / 2 });
-        }
-      }
-    }
-    const crosswalks = new THREE.InstancedMesh(stripeGeo, lineMat, stripeMatrices.length);
-    stripeMatrices.forEach((m, i) => {
-      dummy.position.set(m.x, 0.075, m.z);
-      dummy.rotation.set(0, m.rot, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      crosswalks.setMatrixAt(i, dummy.matrix);
-    });
-    crosswalks.instanceMatrix.needsUpdate = true;
-    this.scene.add(crosswalks);
+    makeInst(stripeGeo, rm.crosswalk, xwalkStripes, 2);
 
-    // 2. Southern Coastal Highway connecting Metropoli South (x=-66, z=330) to Coastal Airport (z=465)
-    addRoad(-66, 398, 22, 148, false);
-    for (const sx of [-75.5, -56.5]) {
-      const s = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 140), lineMat);
-      s.rotation.x = -Math.PI / 2;
-      s.position.set(sx, 0.06, 398);
-      this.scene.add(s);
-    }
+    const stopGeo = new THREE.PlaneGeometry(5.6, 0.48);
+    stopGeo.rotateX(-Math.PI / 2);
+    makeInst(stopGeo, rm.crosswalk, stopLines, 2);
 
-    // 3. Expanded VALVERDE (North Countryside Town centered at 0, -880 — clean lot pads added per building #76/#77!)
-    for (let i = -1; i <= 1; i++) {
-      addRoad(i * 66, -880, 14, 210, false, true);
-      addRoad(0, -880 + i * 66, 210, 14, true, true);
-    }
-    addRoad(0, -782, 24, 24, false, true); // smooth connector from North Viaduct
+    const curbGeo = new THREE.BoxGeometry(50.8, ROAD_Y.SIDEWALK * 0.96, 50.8);
+    const padGeo = new THREE.BoxGeometry(50.32, ROAD_Y.SIDEWALK, 50.32);
+    makeInst(curbGeo, rm.curb, curbPads, 0);
+    makeInst(padGeo, rm.sidewalk, sidewalkPads, 0);
 
-    // 4. Expanded PIETRALTA (East Countryside Town centered at 940, 0 — clean lot pads added per building #76/#77!)
-    for (let i = -1; i <= 1; i++) {
-      addRoad(940 + i * 66, 0, 14, 210, false, true);
-      addRoad(940, i * 66, 210, 14, true, true);
+    // Terminal Roundabouts at outer urban avenue ends (Valverde, Pietralta, Lingotto)
+    const islandGrassMat = getLambertMaterial(0x457c3a);
+    for (const rb of ROUNDABOUTS) {
+      const disk = new THREE.Mesh(new THREE.CylinderGeometry(rb.r, rb.r, ROAD_Y.ASPHALT, 24), rm.asphalt);
+      disk.position.set(rb.x, ROAD_Y.ASPHALT * 0.5, rb.z);
+      disk.renderOrder = 0;
+      const ringLine = new THREE.Mesh(new THREE.RingGeometry(rb.r - 1.1, rb.r - 0.8, 24), rm.whiteLine);
+      ringLine.rotation.x = -Math.PI / 2;
+      ringLine.position.set(rb.x, ROAD_Y.LINES, rb.z);
+      ringLine.renderOrder = 1;
+      const centerCurb = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 4.7, 0.34, 18), rm.curb);
+      centerCurb.position.set(rb.x, 0.17, rb.z);
+      const centerGrass = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 4.0, 0.38, 18), islandGrassMat);
+      centerGrass.position.set(rb.x, 0.19, rb.z);
+      this.scene.add(disk, ringLine, centerCurb, centerGrass);
+      this._registerStaticCircle(rb.x, rb.z, 4.5, 'prop');
     }
-    addRoad(832, 0, 24, 24, true, true); // smooth connector from East Mountain Bridge
-
-    // Italian green highway overhead signs using unified HIGHWAY_ZONES registry (#34, #56 — clearance >= 7.2m!)
-    this._addHighwaySign(0, -342, 0, HIGHWAY_ZONES.A1.northText);
-    this._addHighwaySign(0, -778, Math.PI, HIGHWAY_ZONES.A1.southText);
-    this._addHighwaySign(342, 0, -Math.PI / 2, HIGHWAY_ZONES.A4.eastText);
-    this._addHighwaySign(828, 0, Math.PI / 2, HIGHWAY_ZONES.A4.westText);
-    this._addHighwaySign(-66, 355, Math.PI, HIGHWAY_ZONES.SC.southText);
   }
 
-  // Curved Extraurban Scenic Roads with sloped gray road-cut embankments (#135, #221)
+  // Curved Extraurban Scenic Roads (Strada Panoramica, Costiera Est, Anello Lingotto)
+  // Strict Y hierarchy: Asphalt roadY + 0.06 (renderOrder 0), White lines roadY + 0.09 (renderOrder 1),
+  // 1.25 Gravel shoulders roadY + 0.03, and gray sloped embankments where |terrainY - roadY| > 0.6!
   _buildCurvedScenicRoads() {
-    _ensureCurvedRoadHeights();
-    const roadMat = new THREE.MeshStandardMaterial({ color: 0x2a303a, roughness: 0.88, metalness: 0.04 });
-    this.weather.registerRoadMaterial(roadMat);
-    const bankMat = new THREE.MeshStandardMaterial({ color: 0x7c8591, roughness: 0.92, metalness: 0.02, side: THREE.DoubleSide });
-    const lineMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    ensureScenicRoadHeights(getGroundHeight);
+    const rm = this._rm;
 
     for (const road of CURVED_ROADS) {
       const pts = road.pts;
       const hw = road.halfWidth;
-      const pos = [];
-      const uvs = [];
-      const idx = [];
-      const bankPos = [];
-      const bankIdx = [];
-      const linePos = [];
-      const lineIdx = [];
+      const shW = ROAD_Y.GRAVEL_WIDTH;
+
+      const pos = [], uvs = [], idx = [];
+      const gravPos = [], gravUvs = [], gravIdx = [];
+      const linePos = [], lineIdx = [];
+      const edgePos = [], edgeIdx = [];
+      const bankPos = [], bankIdx = [];
 
       for (let i = 0; i < pts.length; i++) {
         const p = pts[i];
         const lx = p.x - p.nx * hw, lz = p.z - p.nz * hw;
         const rx = p.x + p.nx * hw, rz = p.z + p.nz * hw;
-        pos.push(lx, p.y + 0.05, lz, rx, p.y + 0.05, rz);
+        pos.push(lx, p.y + ROAD_Y.ASPHALT, lz, rx, p.y + ROAD_Y.ASPHALT, rz);
         uvs.push(0, i * 0.25, 1, i * 0.25);
 
-        // White center dashed ribbon every other segment
-        const clx = p.x - p.nx * 0.18, clz = p.z - p.nz * 0.18;
-        const crx = p.x + p.nx * 0.18, crz = p.z + p.nz * 0.18;
-        linePos.push(clx, p.y + 0.09, clz, crx, p.y + 0.09, crz);
+        // 1.25 gravel shoulders on both sides at roadY + 0.03
+        const glx = p.x - p.nx * (hw + shW), glz = p.z - p.nz * (hw + shW);
+        const grx = p.x + p.nx * (hw + shW), grz = p.z + p.nz * (hw + shW);
+        gravPos.push(
+          glx, p.y + ROAD_Y.SHOULDER, glz, lx, p.y + ROAD_Y.SHOULDER, lz,
+          rx, p.y + ROAD_Y.SHOULDER, rz, grx, p.y + ROAD_Y.SHOULDER, grz
+        );
+        gravUvs.push(0, i * 0.3, 1, i * 0.3, 0, i * 0.3, 1, i * 0.3);
 
-        // Sloped gray cut/fill embankments on both shoulders whenever hill differs by > 0.6m (#135)
-        const bankW = 4.6;
-        const gL = getGroundHeight(lx - p.nx * bankW, lz - p.nz * bankW);
-        const gR = getGroundHeight(rx + p.nx * bankW, rz + p.nz * bankW);
-        const baseIdx = i * 4;
+        // White dashed center line at roadY + 0.09
+        const clx = p.x - p.nx * 0.16, clz = p.z - p.nz * 0.16;
+        const crx = p.x + p.nx * 0.16, crz = p.z + p.nz * 0.16;
+        linePos.push(clx, p.y + ROAD_Y.LINES, clz, crx, p.y + ROAD_Y.LINES, crz);
+
+        // Solid white outer edge lines at roadY + 0.09
+        const elA = hw - 0.45, elB = hw - 0.18;
+        edgePos.push(
+          p.x - p.nx * elA, p.y + ROAD_Y.LINES, p.z - p.nz * elA,
+          p.x - p.nx * elB, p.y + ROAD_Y.LINES, p.z - p.nz * elB,
+          p.x + p.nx * elB, p.y + ROAD_Y.LINES, p.z + p.nz * elB,
+          p.x + p.nx * elA, p.y + ROAD_Y.LINES, p.z + p.nz * elA
+        );
+
+        // Sloped gray cut/fill embankments wherever |terrainY - roadY| > 0.6
+        const bankW = 5.4;
+        const gL = getGroundHeight(glx - p.nx * bankW, glz - p.nz * bankW);
+        const gR = getGroundHeight(grx + p.nx * bankW, grz + p.nz * bankW);
         bankPos.push(
-          lx, p.y + 0.02, lz,
-          lx - p.nx * bankW, Math.min(p.y - 0.1, gL - 0.4), lz - p.nz * bankW,
-          rx, p.y + 0.02, rz,
-          rx + p.nx * bankW, Math.min(p.y - 0.1, gR - 0.4), rz + p.nz * bankW
+          glx, p.y + ROAD_Y.SHOULDER, glz,
+          glx - p.nx * bankW, Math.min(p.y - 0.15, gL - 0.6), glz - p.nz * bankW,
+          grx, p.y + ROAD_Y.SHOULDER, grz,
+          grx + p.nx * bankW, Math.min(p.y - 0.15, gR - 0.6), grz + p.nz * bankW
         );
 
         if (i > 0) {
@@ -873,276 +671,205 @@ export class OpenWorld {
           idx.push(a, c, b, b, c, d);
           if (i % 2 === 1) lineIdx.push(a, c, b, b, c, d);
 
+          const p4 = (i - 1) * 4, c4 = i * 4;
+          gravIdx.push(p4, c4, p4 + 1, p4 + 1, c4, c4 + 1);
+          gravIdx.push(p4 + 2, c4 + 2, p4 + 3, p4 + 3, c4 + 2, c4 + 3);
+          edgeIdx.push(p4, c4, p4 + 1, p4 + 1, c4, c4 + 1);
+          edgeIdx.push(p4 + 2, c4 + 2, p4 + 3, p4 + 3, c4 + 2, c4 + 3);
+
           const pPrev = pts[i - 1];
-          const needBank = Math.abs(getGroundHeight(p.x, p.z) - p.y) > 0.55 || Math.abs(getGroundHeight(pPrev.x, pPrev.z) - pPrev.y) > 0.55;
+          const needBank = Math.abs(getGroundHeight(p.x, p.z) - p.y) > 0.6 ||
+                           Math.abs(getGroundHeight(pPrev.x, pPrev.z) - pPrev.y) > 0.6;
           if (needBank) {
-            const pBase = (i - 1) * 4;
-            bankIdx.push(pBase, baseIdx, pBase + 1, pBase + 1, baseIdx, baseIdx + 1);
-            bankIdx.push(pBase + 2, pBase + 3, baseIdx + 2, pBase + 3, baseIdx + 3, baseIdx + 2);
+            bankIdx.push(p4, c4, p4 + 1, p4 + 1, c4, c4 + 1);
+            bankIdx.push(p4 + 2, p4 + 3, c4 + 2, p4 + 3, c4 + 3, c4 + 2);
           }
         }
       }
 
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-      geo.setIndex(idx);
-      geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(geo, roadMat);
-      mesh.castShadow = false;
-      mesh.receiveShadow = false;
-      this.scene.add(mesh);
+      const addGeo = (pArr, uArr, iArr, mat, renderOrder) => {
+        if (iArr.length === 0) return;
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(pArr, 3));
+        if (uArr) g.setAttribute('uv', new THREE.Float32BufferAttribute(uArr, 2));
+        g.setIndex(iArr);
+        g.computeVertexNormals();
+        const m = new THREE.Mesh(g, mat);
+        m.renderOrder = renderOrder;
+        m.castShadow = m.receiveShadow = false;
+        this.scene.add(m);
+      };
 
-      if (lineIdx.length > 0) {
-        const lGeo = new THREE.BufferGeometry();
-        lGeo.setAttribute('position', new THREE.Float32BufferAttribute(linePos, 3));
-        lGeo.setIndex(lineIdx);
-        const lMesh = new THREE.Mesh(lGeo, lineMat);
-        lMesh.castShadow = false;
-        this.scene.add(lMesh);
-      }
-
-      if (bankIdx.length > 0) {
-        const bGeo = new THREE.BufferGeometry();
-        bGeo.setAttribute('position', new THREE.Float32BufferAttribute(bankPos, 3));
-        bGeo.setIndex(bankIdx);
-        bGeo.computeVertexNormals();
-        const bMesh = new THREE.Mesh(bGeo, bankMat);
-        bMesh.castShadow = false;
-        bMesh.receiveShadow = false;
-        this.scene.add(bMesh);
-      }
+      addGeo(pos, uvs, idx, rm.viaductAsphalt, 0);
+      addGeo(gravPos, gravUvs, gravIdx, rm.gravel, 0);
+      addGeo(linePos, null, lineIdx, rm.whiteLine, 1);
+      addGeo(edgePos, null, edgeIdx, rm.whiteLine, 1);
+      addGeo(bankPos, null, bankIdx, rm.embankment, 0);
     }
   }
 
-  _addHighwaySign(x, z, rotY, text) {
-    const g = new THREE.Group();
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.72, roughness: 0.34 });
-    const pL = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.42, 9.8, 10), poleMat);
-    pL.position.set(-14.2, 4.9, 0);
-    const pR = pL.clone();
-    pR.position.set(14.2, 4.9, 0);
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(29.0, 0.48, 0.48), poleMat);
-    bar.position.set(0, 9.4, 0);
-
-    const signTex = makeSignTexture(text, '#046a38', '#ffffff', '#ffffff');
-    const board = new THREE.Mesh(
-      new THREE.BoxGeometry(16.2, 3.0, 0.28),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.45, emissive: 0x043d20, emissiveIntensity: 0.35 })
-    );
-    board.position.set(0, 8.7, 0.22);
-
-    g.add(pL, pR, bar, board);
-    g.position.set(x, 0, z);
-    g.rotation.y = rotY;
-    this.scene.add(g);
-
-    for (const side of [-14.2, 14.2]) {
-      const px = x + side * Math.cos(rotY);
-      const pz = z - side * Math.sin(rotY);
-      this._registerStaticCircle(px, pz, 0.65, 'pole');
-    }
-  }
-
-  // High-Poly Architectural Building Generator supporting:
-  // 'glass_skyscraper' | 'concrete_midrise' | 'concrete_house' | 'glass_terminal' | 'modern'
+  // Architectural Building Generator using shared MeshLambertMaterial / MeshBasicMaterial (castShadow = false)
   _addBuilding({
     id, name, type, city, x, z, w, d, h, color,
     signText, neonColor = '#f59e0b', enterable = true, doorSide = 'S',
     hasElevator = false, style = 'modern', shapeVariant = 0
   }) {
     const group = new THREE.Group();
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.55, roughness: 0.38 });
-    const steelMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.78, roughness: 0.24 });
+    const trimMat = getLambertMaterial(0x1e293b);
+    const steelMat = getLambertMaterial(0x94a3b8);
+    const baseY = ROAD_Y.SIDEWALK;
 
     if (style === 'glass_skyscraper' || style === 'glass_terminal') {
-      // Tempered-glass corporate skyscraper with reflective curtain walls, metallic fins & stepped crown!
-      const glassTex = shapeVariant % 2 === 0 ? this._glassTexA : this._glassTexB;
-      const glassMat = new THREE.MeshPhysicalMaterial({
+      const glassTex = shapeVariant % 3 === 0 ? this._tex.glassBlue : (shapeVariant % 3 === 1 ? this._tex.glassTeal : this._tex.glassGold);
+      const glassMat = new THREE.MeshLambertMaterial({
         map: glassTex,
-        color: style === 'glass_terminal' ? 0xbae6fd : 0x93c5fd,
-        metalness: 0.42,
-        roughness: 0.12,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.08,
+        color: style === 'glass_terminal' ? 0xbae6fd : (color || 0x93c5fd),
         emissive: new THREE.Color('#0c4a6e'),
         emissiveIntensity: 0.08
       });
-      this.weather.registerNightEmissive(glassMat, 0.32);
+      this.weather.registerNightEmissive(glassMat, 0.30);
 
-      // Lower podium + main glass tower + stepped upper crown
       const podiumH = style === 'glass_terminal' ? h : Math.min(12, h * 0.14);
       const podium = new THREE.Mesh(new THREE.BoxGeometry(w, podiumH, d), glassMat);
-      podium.position.set(x, podiumH / 2 + 0.2, z);
-      podium.castShadow = true;
-      podium.receiveShadow = true;
+      podium.position.set(x, baseY + podiumH / 2, z);
       group.add(podium);
 
       if (style === 'glass_skyscraper') {
         const midH = h * 0.68;
         const mainTower = new THREE.Mesh(new THREE.BoxGeometry(w * 0.86, midH, d * 0.86), glassMat);
-        mainTower.position.set(x, podiumH + midH / 2, z);
-        mainTower.castShadow = true;
-        mainTower.receiveShadow = true;
+        mainTower.position.set(x, baseY + podiumH + midH / 2, z);
         group.add(mainTower);
 
-        // Stepped executive upper tier
         const topH = h * 0.22;
         const topTier = new THREE.Mesh(new THREE.BoxGeometry(w * 0.64, topH, d * 0.64), glassMat);
-        topTier.position.set(x, podiumH + midH + topH / 2, z);
-        topTier.castShadow = true;
+        topTier.position.set(x, baseY + podiumH + midH + topH / 2, z);
         group.add(topTier);
 
-        // Vertical tempered-glass corner steel fins
         for (const sx of [-1, 1]) {
           for (const sz of [-1, 1]) {
             const fin = new THREE.Mesh(new THREE.BoxGeometry(0.9, podiumH + midH + 2, 0.9), steelMat);
-            fin.position.set(x + sx * (w * 0.43), (podiumH + midH) / 2, z + sz * (d * 0.43));
+            fin.position.set(x + sx * (w * 0.43), baseY + (podiumH + midH) / 2, z + sz * (d * 0.43));
             group.add(fin);
           }
         }
-
-        // Illuminated corporate crown band + twin communication spires
-        const crownMat = new THREE.MeshStandardMaterial({
-          color: neonColor,
-          emissive: new THREE.Color(neonColor),
-          emissiveIntensity: 1.6,
-          roughness: 0.2
-        });
-        const crown = new THREE.Mesh(new THREE.BoxGeometry(w * 0.66, 1.4, d * 0.66), crownMat);
-        crown.position.set(x, podiumH + midH + topH + 0.6, z);
-        group.add(crown);
-
-        const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.48, 16, 10), steelMat);
-        spire.position.set(x, podiumH + midH + topH + 9.2, z);
-        group.add(spire);
+        const crown = new THREE.Mesh(new THREE.BoxGeometry(w * 0.66, 1.4, d * 0.66), getBasicMaterial(neonColor));
+        crown.position.set(x, baseY + podiumH + midH + topH + 0.6, z);
+        const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.48, 14, 8), steelMat);
+        spire.position.set(x, baseY + podiumH + midH + topH + 8.2, z);
+        group.add(crown, spire);
       }
+    } else if (style === 'zecca_monument') {
+      // Monumental Italian State Mint ("Zecca di Stato Lingotto") — limestone columns + gold frieze + domed security vault roof
+      const marbleMat = getLambertMaterial(0xe5e0d5);
+      const goldMat = getLambertMaterial(0xd4a017);
+      const darkBronze = getLambertMaterial(0x3b3328);
+
+      const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), marbleMat);
+      body.position.set(x, baseY + h / 2, z);
+      const frieze = new THREE.Mesh(new THREE.BoxGeometry(w + 1.4, 1.6, d + 1.4), goldMat);
+      frieze.position.set(x, baseY + h + 0.6, z);
+      const attic = new THREE.Mesh(new THREE.BoxGeometry(w * 0.82, 3.8, d * 0.82), darkBronze);
+      attic.position.set(x, baseY + h + 3.1, z);
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(Math.min(w, d) * 0.28, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), goldMat);
+      dome.position.set(x, baseY + h + 5.0, z);
+      group.add(body, frieze, attic, dome);
+
+      // Classical facade colonnade along front face
+      for (let cx = -w * 0.38; cx <= w * 0.38; cx += w * 0.19) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.72, h - 1.2, 10), marbleMat);
+        col.position.set(x + cx, baseY + (h - 1.2) / 2, z + d / 2 + 0.7);
+        group.add(col);
+      }
+    } else if (style === 'pietralta_stone') {
+      // Warm hilltop stone & plaster village building with pitched terracotta roof
+      const tex = this._tex.stone[Math.abs(shapeVariant) % this._tex.stone.length];
+      const stoneMat = getLambertMaterial(color || '#e6ccb2', { map: tex, mapKey: `stone_${shapeVariant % 2}_${color}` });
+      const roofMat = getLambertMaterial(0xa44a2a);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), stoneMat);
+      body.position.set(x, baseY + h / 2, z);
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.74, 3.8, 4), roofMat);
+      roof.rotation.y = Math.PI / 4;
+      roof.position.set(x, baseY + h + 1.9, z);
+      const eaves = new THREE.Mesh(new THREE.BoxGeometry(w + 1.1, 0.4, d + 1.1), getLambertMaterial(0x7c5434));
+      eaves.position.set(x, baseY + h + 0.1, z);
+      group.add(body, roof, eaves);
+    } else if (style === 'valverde_coastal') {
+      // Bright Mediterranean coastal pastel building with sunny balconies & terracotta cornice
+      const tex = this._tex.coastal[Math.abs(shapeVariant) % this._tex.coastal.length];
+      const wallMat = getLambertMaterial(color || '#f4ebd9', { map: tex, mapKey: `coast_${shapeVariant % 2}_${color}` });
+      const roofMat = getLambertMaterial(0xc85a32);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
+      body.position.set(x, baseY + h / 2, z);
+      const cornice = new THREE.Mesh(new THREE.BoxGeometry(w + 0.9, 0.65, d + 0.9), roofMat);
+      cornice.position.set(x, baseY + h + 0.3, z);
+      group.add(body, cornice);
     } else if (style === 'concrete_midrise') {
-      // 5–6 story concrete buildings ("palazzi in cemento") with varied shapes & protruding 3D balconies!
-      const tex = this._concTextures[Math.abs(Math.round(x + z + shapeVariant)) % this._concTextures.length];
-      const concMat = new THREE.MeshStandardMaterial({
-        map: tex,
-        color: color || '#d1d5db',
-        roughness: 0.76,
-        metalness: 0.08
-      });
-      this.weather.registerNightEmissive(concMat, 0.08);
-      const balconyMat = new THREE.MeshStandardMaterial({ color: 0xb8bec8, roughness: 0.82 });
-      const railMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.55, roughness: 0.4 });
+      const tex = this._tex.concrete[Math.abs(Math.round(x + z + shapeVariant)) % this._tex.concrete.length];
+      const concMat = getLambertMaterial(color || '#d1d5db', { map: tex, mapKey: `conc_${Math.abs(shapeVariant) % 4}_${color}` });
+      const balconyMat = getLambertMaterial(0xb8bec8);
+      const railMat = getLambertMaterial(0x334155);
 
       if (shapeVariant % 3 === 1) {
-        // L-shaped concrete residential block
         const wingA = new THREE.Mesh(new THREE.BoxGeometry(w, h, d * 0.52), concMat);
-        wingA.position.set(x, h / 2 + 0.2, z - d * 0.24);
-        wingA.castShadow = true; wingA.receiveShadow = true;
+        wingA.position.set(x, baseY + h / 2, z - d * 0.24);
         const wingB = new THREE.Mesh(new THREE.BoxGeometry(w * 0.52, h * 0.88, d * 0.48), concMat);
-        wingB.position.set(x - w * 0.24, (h * 0.88) / 2 + 0.2, z + d * 0.26);
-        wingB.castShadow = true; wingB.receiveShadow = true;
+        wingB.position.set(x - w * 0.24, baseY + (h * 0.88) / 2, z + d * 0.26);
         group.add(wingA, wingB);
       } else if (shapeVariant % 3 === 2) {
-        // Stepped terrace concrete apartment building
         const base = new THREE.Mesh(new THREE.BoxGeometry(w, h * 0.72, d), concMat);
-        base.position.set(x, (h * 0.72) / 2 + 0.2, z);
-        base.castShadow = true; base.receiveShadow = true;
+        base.position.set(x, baseY + (h * 0.72) / 2, z);
         const penthouse = new THREE.Mesh(new THREE.BoxGeometry(w * 0.68, h * 0.34, d * 0.74), concMat);
-        penthouse.position.set(x + w * 0.1, h * 0.72 + (h * 0.34) / 2, z);
-        penthouse.castShadow = true;
+        penthouse.position.set(x + w * 0.1, baseY + h * 0.72 + (h * 0.34) / 2, z);
         group.add(base, penthouse);
       } else {
-        // Classic Italian 5–6 floor concrete palazzo with projecting balconies
         const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), concMat);
-        body.position.set(x, h / 2 + 0.2, z);
-        body.castShadow = true; body.receiveShadow = true;
+        body.position.set(x, baseY + h / 2, z);
         group.add(body);
-
-        // 3D Concrete Balconies on floors 2..5
-        const floors = Math.max(3, Math.min(6, Math.floor(h / 3.8)));
+        const floors = Math.max(2, Math.min(5, Math.floor(h / 4.2)));
         for (let f = 1; f < floors; f++) {
-          const fy = f * 3.7 + 0.8;
+          const fy = baseY + f * 3.9 + 0.6;
           for (const sz of [-1, 1]) {
-            const slab = new THREE.Mesh(new THREE.BoxGeometry(w * 0.78, 0.28, 1.35), balconyMat);
-            slab.position.set(x, fy, z + sz * (d / 2 + 0.65));
-            const rail = new THREE.Mesh(new THREE.BoxGeometry(w * 0.78, 0.88, 0.12), railMat);
-            rail.position.set(x, fy + 0.55, z + sz * (d / 2 + 1.28));
+            const slab = new THREE.Mesh(new THREE.BoxGeometry(w * 0.76, 0.26, 1.25), balconyMat);
+            slab.position.set(x, fy, z + sz * (d / 2 + 0.6));
+            const rail = new THREE.Mesh(new THREE.BoxGeometry(w * 0.76, 0.84, 0.12), railMat);
+            rail.position.set(x, fy + 0.52, z + sz * (d / 2 + 1.2));
             group.add(slab, rail);
           }
         }
       }
-
-      // Concrete cornice + rooftop stair bulkhead
       const roof = new THREE.Mesh(new THREE.BoxGeometry(w + 0.7, 0.65, d + 0.7), trimMat);
-      roof.position.set(x, h + 0.45, z);
-      const bulkhead = new THREE.Mesh(new THREE.BoxGeometry(w * 0.26, 2.6, d * 0.24), balconyMat);
-      bulkhead.position.set(x - w * 0.15, h + 1.8, z - d * 0.1);
-      group.add(roof, bulkhead);
+      roof.position.set(x, baseY + h + 0.32, z);
+      group.add(roof);
     } else if (style === 'concrete_house') {
-      // Concrete residential house ("casa in cemento", 2–3 floors) with terrace/sloped roof & yard wall
-      const tex = this._concTextures[5];
-      const houseMat = new THREE.MeshStandardMaterial({ map: tex, color: color || '#cbd5e1', roughness: 0.8, metalness: 0.05 });
-      const roofMat = new THREE.MeshStandardMaterial({ color: shapeVariant % 2 === 0 ? 0x9a3412 : 0x475569, roughness: 0.78 });
-      const wallMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 });
-
+      const tex = this._tex.concrete[3];
+      const houseMat = getLambertMaterial(color || '#cbd5e1', { map: tex, mapKey: `house_${color}` });
+      const roofMat = getLambertMaterial(shapeVariant % 2 === 0 ? 0x9a3412 : 0x475569);
       const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), houseMat);
-      body.position.set(x, h / 2 + 0.2, z);
-      body.castShadow = true; body.receiveShadow = true;
+      body.position.set(x, baseY + h / 2, z);
       group.add(body);
-
       if (shapeVariant % 2 === 0) {
-        // Sloped Italian concrete/terracotta pyramid roof
         const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.74, 3.2, 4), roofMat);
         roof.rotation.y = Math.PI / 4;
-        roof.position.set(x, h + 1.8, z);
-        roof.castShadow = true;
+        roof.position.set(x, baseY + h + 1.6, z);
         group.add(roof);
       } else {
-        // Modern flat concrete terrace roof + balcony overhang
-        const overhang = new THREE.Mesh(new THREE.BoxGeometry(w + 1.4, 0.55, d + 1.4), wallMat);
-        overhang.position.set(x, h + 0.45, z);
-        const parapet = new THREE.Mesh(new THREE.BoxGeometry(w + 1.1, 0.85, d + 1.1), wallMat);
-        parapet.position.set(x, h + 0.9, z);
-        group.add(overhang, parapet);
+        const parapet = new THREE.Mesh(new THREE.BoxGeometry(w + 1.1, 0.85, d + 1.1), getLambertMaterial(0x94a3b8));
+        parapet.position.set(x, baseY + h + 0.42, z);
+        group.add(parapet);
       }
-
-      // Entry porch canopy
-      const porch = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.35, 2.2), wallMat);
-      porch.position.set(x, 3.2, z + d / 2 + 1.0);
-      group.add(porch);
     } else {
-      // Standard modern landmark / commercial building
-      const tex = this._concTextures[Math.abs(Math.round(x * 0.3 + z * 0.7)) % 5];
-      const bodyMat = new THREE.MeshStandardMaterial({
-        map: tex,
-        color: color || '#64748b',
-        roughness: 0.58,
-        metalness: 0.18,
-        emissive: new THREE.Color(neonColor),
-        emissiveIntensity: 0.0
-      });
-      this.weather.registerNightEmissive(bodyMat, 0.12);
-
+      const tex = this._tex.concrete[Math.abs(Math.round(x * 0.3 + z * 0.7)) % this._tex.concrete.length];
+      const bodyMat = getLambertMaterial(color || '#64748b', { map: tex, mapKey: `mod_${color}` });
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), bodyMat);
-      mesh.position.set(x, h / 2 + 0.2, z);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      group.add(mesh);
-
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 1.3, d + 0.6), trimMat);
-      plinth.position.set(x, 0.85, z);
-      const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.9, 0.95, d + 0.9), trimMat);
-      roofTrim.position.set(x, h + 0.65, z);
-      group.add(plinth, roofTrim);
-
-      if (h >= 18) {
-        const hvac = new THREE.Mesh(
-          new THREE.BoxGeometry(w * 0.32, Math.min(4.0, h * 0.12), d * 0.32),
-          new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6, metalness: 0.35 })
-        );
-        hvac.position.set(x - w * 0.14, h + 1.1 + Math.min(2.0, h * 0.06), z - d * 0.12);
-        group.add(hvac);
-      }
+      mesh.position.set(x, baseY + h / 2, z);
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(w + 0.5, 1.2, d + 0.5), trimMat);
+      plinth.position.set(x, baseY + 0.6, z);
+      const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.8, 0.85, d + 0.8), trimMat);
+      roofTrim.position.set(x, baseY + h + 0.42, z);
+      group.add(mesh, plinth, roofTrim);
     }
 
-    // Enterable glass sliding doors, architectural entrance canopy & glowing neon sign
+    // Enterable glass sliding doors + neon sign + luminous lintel
     let doorX = x, doorZ = z + d / 2 + 0.35, rotY = 0;
     if (doorSide === 'N') { doorZ = z - d / 2 - 0.35; rotY = Math.PI; }
     if (doorSide === 'E') { doorX = x + w / 2 + 0.35; doorZ = z; rotY = Math.PI / 2; }
@@ -1150,10 +877,10 @@ export class OpenWorld {
 
     if (enterable) {
       const doorFrame = new THREE.Group();
-      doorFrame.position.set(doorX, 0.2, doorZ);
+      doorFrame.position.set(doorX, baseY, doorZ);
       doorFrame.rotation.y = rotY;
 
-      const frameMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.68, roughness: 0.28 });
+      const frameMat = getLambertMaterial(0x0f172a);
       const pillarL = new THREE.Mesh(new THREE.BoxGeometry(0.34, 3.8, 0.48), frameMat);
       pillarL.position.set(-2.0, 1.9, 0.1);
       const pillarR = pillarL.clone();
@@ -1162,9 +889,7 @@ export class OpenWorld {
       canopy.position.set(0, 3.9, 0.95);
       doorFrame.add(pillarL, pillarR, canopy);
 
-      const glassMat = new THREE.MeshPhysicalMaterial({
-        color: 0x38bdf8, transparent: true, opacity: 0.52, roughness: 0.08, metalness: 0.15
-      });
+      const glassMat = getLambertMaterial(0x38bdf8, { transparent: true, opacity: 0.52 });
       const leftLeaf = new THREE.Mesh(new THREE.BoxGeometry(1.8, 3.5, 0.18), glassMat);
       leftLeaf.position.set(-0.92, 1.75, 0);
       const rightLeaf = new THREE.Mesh(new THREE.BoxGeometry(1.8, 3.5, 0.18), glassMat);
@@ -1172,29 +897,16 @@ export class OpenWorld {
       doorFrame.add(leftLeaf, rightLeaf);
 
       const signTex = makeSignTexture(signText || name, '#0b1120', neonColor, neonColor);
-      const signMat = new THREE.MeshStandardMaterial({
-        map: signTex,
-        emissiveMap: signTex,
-        emissive: new THREE.Color(neonColor),
-        emissiveIntensity: 1.25,
-        roughness: 0.28
-      });
+      const signMat = new THREE.MeshBasicMaterial({ map: signTex });
       const signMesh = new THREE.Mesh(new THREE.BoxGeometry(Math.min(w - 2, 13), 2.2, 0.36), signMat);
       signMesh.position.set(0, 5.2, 0.25);
       doorFrame.add(signMesh);
 
-      // Glowing door lintel strip ONLY on enterable buildings (#152)
-      const lintel = new THREE.Mesh(
-        new THREE.BoxGeometry(4.2, 0.16, 0.22),
-        new THREE.MeshBasicMaterial({ color: neonColor })
-      );
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.16, 0.22), getBasicMaterial(neonColor));
       lintel.position.set(0, 3.74, 0.18);
       doorFrame.add(lintel);
 
-      const pad = new THREE.Mesh(
-        new THREE.RingGeometry(1.25, 1.75, 24),
-        new THREE.MeshBasicMaterial({ color: neonColor, side: THREE.DoubleSide })
-      );
+      const pad = new THREE.Mesh(new THREE.RingGeometry(1.25, 1.75, 20), getBasicMaterial(neonColor, { side: THREE.DoubleSide }));
       pad.rotation.x = -Math.PI / 2;
       pad.position.set(0, 0.06, 2.5);
       doorFrame.add(pad);
@@ -1213,34 +925,14 @@ export class OpenWorld {
       this.slidingDoors.push({ leftLeaf, rightLeaf, entryX: entryWorld.x, entryZ: entryWorld.z, openAmt: 0 });
     }
 
-    // Clean light stone-paver lot pad calibrated to building footprint + 2.2m for village/suburban lots (#76, #77)
-    if (city === 'Valverde' || city === 'Pietralta') {
-      const gY = getGroundHeight(x, z);
-      const paverMat = new THREE.MeshStandardMaterial({ color: 0xb9b5aa, roughness: 0.86, metalness: 0.02 });
-      const lotPad = new THREE.Mesh(new THREE.BoxGeometry(w + 2.2, 0.12, d + 2.2), paverMat);
-      lotPad.position.set(x, gY + 0.06, z);
-      lotPad.receiveShadow = true;
-      group.add(lotPad);
-    }
-
     this.scene.add(group);
-    this._registerStaticBox(
-      x - w / 2 - 0.5,
-      x + w / 2 + 0.5,
-      z - d / 2 - 0.5,
-      z + d / 2 + 0.5,
-      'building'
-    );
-    // Register full 3D AABB for Jet Privato Coastal 3-zone building collision (#40)
-    const totalH = style === 'glass_skyscraper' ? h + 14 : h + 1.5;
+    this._registerStaticBox(x - w / 2 - 0.5, x + w / 2 + 0.5, z - d / 2 - 0.5, z + d / 2 + 0.5, 'building');
+    const totalH = style === 'glass_skyscraper' ? h + 14 : h + 2.5;
     this.buildingAABBs.push({
       id: id || `bld_${Math.round(x)}_${Math.round(z)}`,
-      minX: x - w / 2,
-      maxX: x + w / 2,
-      minY: 0,
-      maxY: totalH,
-      minZ: z - d / 2,
-      maxZ: z + d / 2
+      minX: x - w / 2, maxX: x + w / 2,
+      minY: 0, maxY: totalH,
+      minZ: z - d / 2, maxZ: z + d / 2
     });
   }
 
@@ -1251,39 +943,34 @@ export class OpenWorld {
       this._addBuilding({ ...cfg, x: bx, z: bz });
     };
 
-    // --- 1. METROPOLI CORE LANDMARKS (Enterable + Iconic Corporate Tempered-Glass Skyscrapers!) ---
-    putSpecial(-33, -33, { id: 'metro_hospital', name: 'Ospedale Centrale Metropoli', type: 'hospital', city: 'Metropoli', w: 42, d: 38, h: 28, color: '#dbeafe', signText: 'OSPEDALE METROPOLI', neonColor: '#38bdf8', doorSide: 'S', style: 'modern' });
-    putSpecial(33, -33, { id: 'metro_er', name: 'Pronto Soccorso Metropoli', type: 'er', city: 'Metropoli', w: 40, d: 34, h: 16, color: '#f1f5f9', signText: '✚ PRONTO SOCCORSO', neonColor: '#ef4444', doorSide: 'S', style: 'modern' });
-    putSpecial(-33, 33, { id: 'metro_jobs', name: 'Trova Lavoro — Metropoli', type: 'jobs', city: 'Metropoli', w: 38, d: 34, h: 22, color: '#475569', signText: 'TROVA LAVORO €', neonColor: '#f59e0b', doorSide: 'N', style: 'concrete_midrise' });
-
-    // Corporate Tempered-Glass Skyscraper #1 (122m)
+    // =========================================================
+    // 1. METROPOLI (10x10 Modern Financial & Urban Capital)
+    // =========================================================
+    putSpecial(-33, -33, { id: 'metro_hospital', name: 'Ospedale Centrale Metropoli', type: 'hospital', city: 'Metropoli', w: 40, d: 36, h: 28, color: '#dbeafe', signText: 'OSPEDALE METROPOLI', neonColor: '#38bdf8', doorSide: 'S', style: 'modern' });
+    putSpecial(33, -33, { id: 'metro_er', name: 'Pronto Soccorso Metropoli', type: 'er', city: 'Metropoli', w: 38, d: 34, h: 16, color: '#f1f5f9', signText: '✚ PRONTO SOCCORSO', neonColor: '#ef4444', doorSide: 'S', style: 'modern' });
+    putSpecial(-33, 33, { id: 'metro_jobs', name: 'Trova Lavoro — Metropoli', type: 'jobs', city: 'Metropoli', w: 36, d: 34, h: 22, color: '#475569', signText: 'TROVA LAVORO €', neonColor: '#f59e0b', doorSide: 'N', style: 'concrete_midrise' });
     putSpecial(33, 33, { id: 'metro_tower', name: 'Grattacielo Horizon Corp', type: 'tower', city: 'Metropoli', w: 38, d: 38, h: 122, color: '#0ea5e9', signText: 'HORIZON CORP [ASCENSORE]', neonColor: '#38bdf8', doorSide: 'N', hasElevator: true, style: 'glass_skyscraper', shapeVariant: 0 });
-    // Corporate Tempered-Glass Skyscraper #2 (108m)
     putSpecial(99, -99, { id: 'metro_aether_hq', name: 'Torre Aether Group HQ', type: 'tower', city: 'Metropoli', w: 38, d: 38, h: 108, color: '#0284c7', signText: 'AETHER GROUP HQ [ASCENSORE]', neonColor: '#22d3ee', doorSide: 'S', hasElevator: true, style: 'glass_skyscraper', shapeVariant: 1 });
-
-    putSpecial(-99, -33, { id: 'metro_school', name: 'Scuola & Università Metropoli', type: 'school', city: 'Metropoli', w: 44, d: 38, h: 20, color: '#b45309', signText: 'SCUOLA & UNIVERSITÀ', neonColor: '#fbbf24', doorSide: 'S', style: 'concrete_midrise' });
-    putSpecial(99, -33, { id: 'metro_bank', name: 'Banca Centrale Metropoli', type: 'bank', city: 'Metropoli', w: 40, d: 36, h: 48, color: '#1e3a5f', signText: 'BANCA CENTRALE €', neonColor: '#22c55e', doorSide: 'S', style: 'glass_skyscraper', shapeVariant: 1 });
+    putSpecial(-99, -33, { id: 'metro_school', name: 'Scuola & Università Metropoli', type: 'school', city: 'Metropoli', w: 42, d: 36, h: 20, color: '#b45309', signText: 'SCUOLA & UNIVERSITÀ', neonColor: '#fbbf24', doorSide: 'S', style: 'concrete_midrise' });
+    putSpecial(99, -33, { id: 'metro_bank', name: 'Banca Centrale Metropoli', type: 'bank', city: 'Metropoli', w: 38, d: 36, h: 48, color: '#1e3a5f', signText: 'BANCA CENTRALE €', neonColor: '#22c55e', doorSide: 'S', style: 'glass_skyscraper', shapeVariant: 1 });
     putSpecial(-99, 33, { id: 'metro_gunshop', name: 'Armeria Centrale', type: 'gunshop', city: 'Metropoli', w: 34, d: 32, h: 14, color: '#52525b', signText: 'ARMERIA METROPOLI', neonColor: '#f97316', doorSide: 'N', style: 'modern' });
-    putSpecial(99, 33, { id: 'metro_mall', name: 'Centro Commerciale Galleria', type: 'mall', city: 'Metropoli', w: 46, d: 42, h: 24, color: '#4338ca', signText: 'MALL • ARMERIA • MODA', neonColor: '#e879f9', doorSide: 'N', style: 'modern' });
-
+    putSpecial(99, 33, { id: 'metro_mall', name: 'Centro Commerciale Galleria', type: 'mall', city: 'Metropoli', w: 44, d: 40, h: 24, color: '#4338ca', signText: 'MALL • ARMERIA • MODA', neonColor: '#e879f9', doorSide: 'N', style: 'modern' });
     putSpecial(-33, -99, { id: 'metro_market', name: 'Supermercato EuroFresh', type: 'market', city: 'Metropoli', w: 38, d: 32, h: 14, color: '#334155', signText: 'SUPERMERCATO €', neonColor: '#22c55e', doorSide: 'S', style: 'modern' });
     putSpecial(33, -99, { id: 'metro_gamedev', name: 'NovaPlay Game Studio', type: 'gamedev', city: 'Metropoli', w: 38, d: 34, h: 32, color: '#1d4ed8', signText: 'STUDIO VIDEOGIOCHI', neonColor: '#38bdf8', doorSide: 'S', style: 'glass_skyscraper', shapeVariant: 0 });
     putSpecial(-33, 99, { id: 'metro_residence', name: 'Residenze Torri Sud', type: 'tower', city: 'Metropoli', w: 34, d: 34, h: 78, color: '#475569', signText: 'CASE & ATTICI [ASCENSORE]', neonColor: '#f59e0b', doorSide: 'N', hasElevator: true, style: 'glass_skyscraper', shapeVariant: 1 });
     putSpecial(33, 99, { id: 'metro_depot', name: 'Deposito Rifiuti & Logistica', type: 'depot', city: 'Metropoli', w: 40, d: 34, h: 14, color: '#4d7c0f', signText: 'RACCOLTA RIFIUTI', neonColor: '#84cc16', doorSide: 'N', style: 'modern' });
-    // New Phase 3 Enterable Landmarks: Dealership & Free Starter Periferia Studio (#185, #186)
-    putSpecial(-165, -33, { id: 'metro_dealership', name: 'Concessionaria Auto Metropoli', type: 'dealership', city: 'Metropoli', w: 42, d: 34, h: 14, color: '#1e293b', signText: 'CONCESSIONARIA AUTO', neonColor: '#f43f5e', doorSide: 'S', style: 'glass_terminal' });
+    putSpecial(-99, 99, { id: 'metro_police', name: 'Centrale Polizia di Stato', type: 'jobs', city: 'Metropoli', w: 38, d: 34, h: 22, color: '#1e3a8a', signText: 'POLIZIA DI STATO', neonColor: '#38bdf8', doorSide: 'N', style: 'modern' });
+    putSpecial(-165, -33, { id: 'metro_dealership', name: 'Concessionaria Auto Metropoli', type: 'dealership', city: 'Metropoli', w: 40, d: 34, h: 14, color: '#1e293b', signText: 'CONCESSIONARIA AUTO', neonColor: '#f43f5e', doorSide: 'S', style: 'glass_terminal' });
     putSpecial(-231, 99, { id: 'starter_studio_periferia', name: 'Monolocale Periferia (Casa)', type: 'home_studio', city: 'Metropoli', w: 28, d: 26, h: 12, color: '#d6ccc2', signText: 'CASA • MONOLOCALE', neonColor: '#22c55e', doorSide: 'N', style: 'concrete_house', shapeVariant: 1 });
 
-    // --- 2. GRADUATED 10x10 METROPOLI SKYLINE (Smooth taper: Corporate Glass Towers -> Mixed Urban -> 5-6 Floor Concrete -> Concrete Houses!) ---
     const coords = [-297, -231, -165, -99, -33, 33, 99, 165, 231, 297];
     const concretePalette = ['#c7cbd1', '#d6cfc2', '#aeb7c4', '#c5beb2', '#9ea9b8', '#dcd6ca'];
     const housePalette = ['#e2e8f0', '#ddd6c7', '#cbd5e1', '#d6ccc2', '#cfd8dc'];
 
-    // Reserve ~22% of Metropoli blocks as urban parks, Italian piazzas & open parking lots (#73)
     const reservedOpenBlocks = new Map([
       ['-99,-99', 'park'], ['165,-33', 'park'], ['-165,33', 'park'], ['99,99', 'park'],
       ['-231,-99', 'park'], ['231,99', 'park'], ['-165,-231', 'park'], ['165,231', 'park'],
-      ['0,0', 'plaza'], ['-165,-99', 'plaza'], ['165,33', 'plaza'], ['-99,165', 'plaza'],
+      ['-165,-99', 'plaza'], ['165,33', 'plaza'], ['-99,165', 'plaza'],
       ['99,-165', 'plaza'], ['231,-165', 'plaza'], ['-231,165', 'plaza'],
       ['-33,165', 'parking'], ['33,-165', 'parking'], ['165,-99', 'parking'],
       ['-165,99', 'parking'], ['231,-33', 'parking'], ['-231,33', 'parking']
@@ -1301,85 +988,44 @@ export class OpenWorld {
         const hash = Math.abs((bx * 17 + bz * 31) ^ (bx * 7 - bz * 13));
 
         if (dist < 148) {
-          // DOWNTOWN CORE: Mix of a couple more tall tempered-glass corporate towers & varied normal offices
           const isGlassTower = (hash % 3 === 0);
           const h = isGlassTower ? 74 + (hash % 42) : 34 + (hash % 30);
           this._addBuilding({
-            id: `core_${bx}_${bz}`,
-            name: isGlassTower ? 'Torre Aziendale' : 'Palazzo Direzionale',
-            type: 'deco',
-            city: 'Metropoli',
-            x: bx, z: bz,
-            w: 34 + (hash % 7),
-            d: 34 + ((hash >> 2) % 7),
-            h,
+            id: `core_${bx}_${bz}`, name: isGlassTower ? 'Torre Aziendale' : 'Palazzo Direzionale',
+            type: 'deco', city: 'Metropoli', x: bx, z: bz, w: 34 + (hash % 6), d: 34 + ((hash >> 2) % 6), h,
             color: isGlassTower ? '#0ea5e9' : concretePalette[hash % concretePalette.length],
-            style: isGlassTower ? 'glass_skyscraper' : 'concrete_midrise',
-            shapeVariant: hash,
-            neonColor: isGlassTower ? '#38bdf8' : '#f59e0b',
-            enterable: false
+            style: isGlassTower ? 'glass_skyscraper' : 'concrete_midrise', shapeVariant: hash,
+            neonColor: isGlassTower ? '#38bdf8' : '#f59e0b', enterable: false
           });
         } else if (dist < 268) {
-          // MID-RING: Smoothly varying heights! Mostly 5–6 story concrete apartment buildings (18–25m)
-          // blended with occasional taller 8–10 story urban blocks near center and lower 4-story near edge
-          const ringProgress = (dist - 148) / 120; // 0 -> 1
+          const ringProgress = (dist - 148) / 120;
           const baseH = THREE.MathUtils.lerp(32, 17, ringProgress);
-          const jitter = ((hash % 13) - 5) * 1.4;
-          const h = Math.max(15, Math.min(44, baseH + jitter));
+          const h = Math.max(15, Math.min(44, baseH + ((hash % 13) - 5) * 1.4));
           const isAccentGlass = ringProgress < 0.25 && (hash % 7 === 0);
-
           this._addBuilding({
-            id: `mid_${bx}_${bz}`,
-            name: 'Palazzo in Cemento',
-            type: 'deco',
-            city: 'Metropoli',
-            x: bx, z: bz,
-            w: 32 + (hash % 9),
-            d: 30 + ((hash >> 3) % 9),
-            h,
+            id: `mid_${bx}_${bz}`, name: 'Palazzo in Cemento', type: 'deco', city: 'Metropoli',
+            x: bx, z: bz, w: 32 + (hash % 8), d: 30 + ((hash >> 3) % 8), h,
             color: concretePalette[hash % concretePalette.length],
-            style: isAccentGlass ? 'glass_skyscraper' : 'concrete_midrise',
-            shapeVariant: hash,
-            enterable: false
+            style: isAccentGlass ? 'glass_skyscraper' : 'concrete_midrise', shapeVariant: hash, enterable: false
           });
         } else {
-          // OUTER PERIPHERY: Gradual transition into concrete residential houses ("case in cemento", 2–3 floors)
-          // plus occasional 4-story concrete palazzina so it never feels artificially uniform!
           if (hash % 5 === 0) {
             this._addBuilding({
-              id: `sub_mid_${bx}_${bz}`,
-              name: 'Palazzina in Cemento',
-              type: 'deco',
-              city: 'Metropoli',
-              x: bx, z: bz,
-              w: 30, d: 28,
-              h: 14 + (hash % 6),
-              color: concretePalette[hash % concretePalette.length],
-              style: 'concrete_midrise',
-              shapeVariant: hash,
-              enterable: false
+              id: `sub_mid_${bx}_${bz}`, name: 'Palazzina in Cemento', type: 'deco', city: 'Metropoli',
+              x: bx, z: bz, w: 30, d: 28, h: 14 + (hash % 6),
+              color: concretePalette[hash % concretePalette.length], style: 'concrete_midrise', shapeVariant: hash, enterable: false
             });
           } else {
-            // Subdivide block into 2 or 4 individual concrete houses with space between them!
             const offsets = hash % 2 === 0
               ? [[-11.5, -11.5], [11.5, -11.5], [-11.5, 11.5], [11.5, 11.5]]
               : [[-11.5, 0], [11.5, 0]];
             offsets.forEach(([ox, oz], k) => {
               const hHash = hash + k * 19;
               this._addBuilding({
-                id: `house_${bx}_${bz}_${k}`,
-                name: 'Casa in Cemento',
-                type: 'deco',
-                city: 'Metropoli',
-                x: bx + ox,
-                z: bz + oz,
-                w: offsets.length === 4 ? 15.5 : 17.5,
-                d: offsets.length === 4 ? 15.5 : 24,
-                h: 6.8 + (hHash % 5),
-                color: housePalette[hHash % housePalette.length],
-                style: 'concrete_house',
-                shapeVariant: hHash,
-                enterable: false
+                id: `house_${bx}_${bz}_${k}`, name: 'Casa in Cemento', type: 'deco', city: 'Metropoli',
+                x: bx + ox, z: bz + oz, w: offsets.length === 4 ? 15.5 : 17.5, d: offsets.length === 4 ? 15.5 : 24,
+                h: 6.8 + (hHash % 5), color: housePalette[hHash % housePalette.length],
+                style: 'concrete_house', shapeVariant: hHash, enterable: false
               });
             });
           }
@@ -1387,31 +1033,117 @@ export class OpenWorld {
       }
     }
 
-    // --- 3. EXPANDED VALVERDE (North Coastal Town around 0, -880 — Mediterranean pastel & sea villas!) ---
-    this._addBuilding({ id: 'valv_hospital', name: 'Ospedale di Valverde', type: 'hospital', city: 'Valverde', x: -33, z: -913, w: 34, d: 30, h: 16, color: '#dbeafe', signText: 'OSPEDALE VALVERDE', neonColor: '#38bdf8', doorSide: 'S', style: 'modern' });
-    this._addBuilding({ id: 'valv_er', name: 'Pronto Soccorso Valverde', type: 'er', city: 'Valverde', x: 33, z: -913, w: 32, d: 28, h: 12, color: '#f1f5f9', signText: '✚ PS VALVERDE', neonColor: '#ef4444', doorSide: 'S', style: 'modern' });
-    this._addBuilding({ id: 'valv_jobs', name: 'Trova Lavoro — Valverde', type: 'jobs', city: 'Valverde', x: -33, z: -847, w: 30, d: 28, h: 14, color: '#f5ebe0', signText: 'TROVA LAVORO', neonColor: '#f59e0b', doorSide: 'N', style: 'concrete_midrise' });
-    this._addBuilding({ id: 'valv_bank', name: 'Filiale Banca Valverde', type: 'bank', city: 'Valverde', x: 33, z: -847, w: 30, d: 28, h: 14, color: '#e3d5ca', signText: 'BANCA VALVERDE €', neonColor: '#22c55e', doorSide: 'N', style: 'concrete_midrise' });
-    this._addBuilding({ id: 'valv_gunshop', name: 'Armeria di Campagna Valverde', type: 'gunshop', city: 'Valverde', x: -99, z: -913, w: 26, d: 26, h: 10, color: '#d5bdaf', signText: 'ARMERIA VALVERDE', neonColor: '#f97316', doorSide: 'E', style: 'concrete_house' });
-    this._addBuilding({ id: 'valv_market', name: 'Negozietto di Valverde', type: 'market', city: 'Valverde', x: 99, z: -913, w: 26, d: 26, h: 10, color: '#f2e8cf', signText: 'ALIMENTARI VALVERDE', neonColor: '#22c55e', doorSide: 'W', style: 'concrete_house' });
-    // Buyable Sea-View Villa & Nautical Shop facing Lido Valverde (#185, #186)
-    this._addBuilding({ id: 'villa_valverde', name: 'Villa Valverde Vista Mare', type: 'home_villa', city: 'Valverde', x: -33, z: -972, w: 24, d: 20, h: 10, color: '#fefae0', signText: 'VILLA VISTA MARE', neonColor: '#38bdf8', doorSide: 'S', style: 'concrete_house', shapeVariant: 1 });
-    this._addBuilding({ id: 'nautica_valverde', name: 'Nautica Lido Valverde', type: 'nautical', city: 'Valverde', x: 33, z: -972, w: 24, d: 20, h: 9, color: '#e0f2fe', signText: 'NAUTICA & BARCHE', neonColor: '#0ea5e9', doorSide: 'N', style: 'concrete_house', shapeVariant: 1 });
-    for (const [hx, hz, hv] of [[-99, -847, 0], [99, -847, 1]]) {
-      this._addBuilding({ id: `valv_h_${hv}`, name: 'Casa Costiera Valverde', type: 'deco', city: 'Valverde', x: hx, z: hz, w: 22, d: 20, h: 8 + (hv % 3) * 2, color: hv === 0 ? '#faedcd' : '#e9edc9', style: 'concrete_house', shapeVariant: hv, enterable: false });
+    // =========================================================
+    // 2. VALVERDE (Full 4x4 Coastal City around 0, -880)
+    // Piazza + Fontana, Chiesa/Municipio, Lungomare -> Lido Valverde,
+    // 2 Visitabili: Noleggio Nautico + Bar/Gelateria + Services!
+    // =========================================================
+    this._addBuilding({ id: 'valv_hospital', name: 'Ospedale di Valverde', type: 'hospital', city: 'Valverde', x: -33, z: -913, w: 34, d: 30, h: 16, color: '#dbeafe', signText: 'OSPEDALE VALVERDE', neonColor: '#38bdf8', doorSide: 'S', style: 'valverde_coastal' });
+    this._addBuilding({ id: 'valv_er', name: 'Pronto Soccorso Valverde', type: 'er', city: 'Valverde', x: 33, z: -913, w: 32, d: 28, h: 12, color: '#f1f5f9', signText: '✚ PS VALVERDE', neonColor: '#ef4444', doorSide: 'S', style: 'valverde_coastal' });
+    this._addBuilding({ id: 'valv_jobs', name: 'Trova Lavoro — Valverde', type: 'jobs', city: 'Valverde', x: -33, z: -847, w: 30, d: 28, h: 14, color: '#f5ebe0', signText: 'TROVA LAVORO', neonColor: '#f59e0b', doorSide: 'N', style: 'valverde_coastal' });
+    this._addBuilding({ id: 'valv_bank', name: 'Filiale Banca Valverde', type: 'bank', city: 'Valverde', x: 33, z: -847, w: 30, d: 28, h: 14, color: '#e3d5ca', signText: 'BANCA VALVERDE €', neonColor: '#22c55e', doorSide: 'N', style: 'valverde_coastal' });
+    this._addBuilding({ id: 'valv_gunshop', name: 'Armeria Costiera Valverde', type: 'gunshop', city: 'Valverde', x: -99, z: -913, w: 28, d: 26, h: 10, color: '#d5bdaf', signText: 'ARMERIA VALVERDE', neonColor: '#f97316', doorSide: 'E', style: 'valverde_coastal' });
+    this._addBuilding({ id: 'valv_municipio', name: 'Chiesa & Municipio Valverde', type: 'deco', city: 'Valverde', x: 99, z: -913, w: 30, d: 26, h: 18, color: '#f4ebd9', style: 'valverde_coastal', shapeVariant: 1, enterable: false });
+    // Visitable Bar/Gelateria & Noleggio Nautico directly on Valverde seafront facing Lido!
+    this._addBuilding({ id: 'valv_bar_gelateria', name: 'Bar & Gelateria Lungomare Valverde', type: 'bar_gelateria', city: 'Valverde', x: -33, z: -979, w: 26, d: 22, h: 10, color: '#fef3c7', signText: 'BAR • GELATERIA', neonColor: '#fb7185', doorSide: 'S', style: 'valverde_coastal', shapeVariant: 0 });
+    this._addBuilding({ id: 'nautica_valverde', name: 'Noleggio Nautico Lido Valverde', type: 'nautical', city: 'Valverde', x: 33, z: -979, w: 26, d: 22, h: 9.5, color: '#e0f2fe', signText: 'NOLEGGIO NAUTICO', neonColor: '#0ea5e9', doorSide: 'S', style: 'valverde_coastal', shapeVariant: 1 });
+    // Buyable Sea-View Villa & Coastal Houses filling remaining 4x4 Valverde blocks
+    this._addBuilding({ id: 'villa_valverde', name: 'Villa Valverde Vista Mare', type: 'home_villa', city: 'Valverde', x: -99, z: -979, w: 24, d: 22, h: 10, color: '#fefae0', signText: 'VILLA VISTA MARE', neonColor: '#38bdf8', doorSide: 'S', style: 'valverde_coastal', shapeVariant: 1 });
+    this._addBuilding({ id: 'valv_market', name: 'Alimentari Valverde', type: 'market', city: 'Valverde', x: 99, z: -847, w: 28, d: 26, h: 10, color: '#f2e8cf', signText: 'ALIMENTARI VALVERDE', neonColor: '#22c55e', doorSide: 'W', style: 'valverde_coastal' });
+    this._addBuilding({ id: 'valv_h_0', name: 'Residenza Costiera', type: 'deco', city: 'Valverde', x: -99, z: -847, w: 26, d: 24, h: 12, color: '#faedcd', style: 'valverde_coastal', shapeVariant: 0, enterable: false });
+    this._addBuilding({ id: 'valv_h_1', name: 'Palazzina Mare', type: 'deco', city: 'Valverde', x: 99, z: -979, w: 26, d: 24, h: 11, color: '#e9edc9', style: 'valverde_coastal', shapeVariant: 1, enterable: false });
+    this._addBuilding({ id: 'valv_h_2', name: 'Case del Borgo Marino', type: 'deco', city: 'Valverde', x: -33, z: -781, w: 28, d: 24, h: 11, color: '#f4ebd9', style: 'valverde_coastal', shapeVariant: 0, enterable: false });
+    this._addBuilding({ id: 'valv_h_3', name: 'Villette Valverde Sud', type: 'deco', city: 'Valverde', x: 33, z: -781, w: 28, d: 24, h: 10, color: '#e9e2d0', style: 'valverde_coastal', shapeVariant: 1, enterable: false });
+    this.parkBlocks.push({ bx: -99, bz: -781, kind: 'park' });
+    this.parkBlocks.push({ bx: 99, bz: -781, kind: 'plaza' });
+
+    // =========================================================
+    // 3. PIETRALTA (Full 4x4 Hilltop Stone Town around 940, 0)
+    // Stone/warm plaster facades, pitched roofs, Belvedere on Viadotto A4,
+    // 2 Visitabili: Emporio Alimentari + Officina Borgo + Services!
+    // =========================================================
+    this._addBuilding({ id: 'piet_hospital', name: 'Ospedale di Pietralta', type: 'hospital', city: 'Pietralta', x: 907, z: -33, w: 34, d: 30, h: 16, color: '#e2e8f0', signText: 'OSPEDALE PIETRALTA', neonColor: '#38bdf8', doorSide: 'S', style: 'pietralta_stone' });
+    this._addBuilding({ id: 'piet_er', name: 'Pronto Soccorso Pietralta', type: 'er', city: 'Pietralta', x: 973, z: -33, w: 32, d: 28, h: 12, color: '#f1f5f9', signText: '✚ PS PIETRALTA', neonColor: '#ef4444', doorSide: 'S', style: 'pietralta_stone' });
+    this._addBuilding({ id: 'piet_jobs', name: 'Trova Lavoro — Pietralta', type: 'jobs', city: 'Pietralta', x: 907, z: 33, w: 30, d: 28, h: 14, color: '#e6ccb2', signText: 'TROVA LAVORO', neonColor: '#f59e0b', doorSide: 'N', style: 'pietralta_stone' });
+    this._addBuilding({ id: 'piet_bank', name: 'Filiale Banca Pietralta', type: 'bank', city: 'Pietralta', x: 973, z: 33, w: 30, d: 28, h: 14, color: '#ddb892', signText: 'BANCA PIETRALTA €', neonColor: '#22c55e', doorSide: 'N', style: 'pietralta_stone' });
+    // Visitable Emporio Alimentari & Officina Borgo in Pietralta!
+    this._addBuilding({ id: 'piet_emporio', name: 'Emporio Alimentari Pietralta', type: 'emporio', city: 'Pietralta', x: 907, z: 99, w: 28, d: 26, h: 10.5, color: '#e9c46a', signText: 'EMPORIO ALIMENTARI', neonColor: '#22c55e', doorSide: 'N', style: 'pietralta_stone', shapeVariant: 0 });
+    this._addBuilding({ id: 'piet_officina', name: 'Officina Borgo Pietralta', type: 'officina', city: 'Pietralta', x: 973, z: 99, w: 30, d: 26, h: 10.5, color: '#c9ada7', signText: 'OFFICINA BORGO', neonColor: '#f97316', doorSide: 'N', style: 'pietralta_stone', shapeVariant: 1 });
+    this._addBuilding({ id: 'piet_hotel', name: 'Locanda Torre Pietralta', type: 'tower', city: 'Pietralta', x: 973, z: -99, w: 28, d: 28, h: 30, color: '#c9ada7', signText: 'HOTEL PIETRALTA', neonColor: '#38bdf8', doorSide: 'S', hasElevator: true, style: 'pietralta_stone', shapeVariant: 1 });
+    this._addBuilding({ id: 'casa_pietralta', name: 'Casa Rustica Pietralta', type: 'home_rustic', city: 'Pietralta', x: 907, z: -99, w: 24, d: 22, h: 9.5, color: '#e09f7d', signText: 'CASA RUSTICA', neonColor: '#f59e0b', doorSide: 'S', style: 'pietralta_stone', shapeVariant: 0 });
+    // Remaining 4x4 Pietralta stone houses + Belvedere plaza block on western cliff overlooking Viadotto A4!
+    this.parkBlocks.push({ bx: 841, bz: -33, kind: 'plaza' }); // Piazza Belvedere overlooking Viadotto A4!
+    this.parkBlocks.push({ bx: 841, bz: 99, kind: 'park' });
+    for (const [hx, hz, hv] of [[841, 33, 1], [841, -99, 2], [1039, -99, 3], [1039, -33, 4], [1039, 33, 5], [1039, 99, 6]]) {
+      this._addBuilding({
+        id: `piet_h_${hv}`, name: 'Dimora in Pietra', type: 'deco', city: 'Pietralta',
+        x: hx, z: hz, w: 24, d: 22, h: 9 + (hv % 3) * 2.5,
+        color: hv % 2 === 0 ? '#e6b89c' : '#d8b499', style: 'pietralta_stone', shapeVariant: hv, enterable: false
+      });
     }
 
-    // --- 4. EXPANDED PIETRALTA (East Hilltop Town around 940, 0 — warm terracotta & stone!) ---
-    this._addBuilding({ id: 'piet_hospital', name: 'Ospedale di Pietralta', type: 'hospital', city: 'Pietralta', x: 907, z: -33, w: 34, d: 30, h: 16, color: '#dbeafe', signText: 'OSPEDALE PIETRALTA', neonColor: '#38bdf8', doorSide: 'S', style: 'modern' });
-    this._addBuilding({ id: 'piet_er', name: 'Pronto Soccorso Pietralta', type: 'er', city: 'Pietralta', x: 973, z: -33, w: 32, d: 28, h: 12, color: '#f1f5f9', signText: '✚ PS PIETRALTA', neonColor: '#ef4444', doorSide: 'S', style: 'modern' });
-    this._addBuilding({ id: 'piet_jobs', name: 'Trova Lavoro — Pietralta', type: 'jobs', city: 'Pietralta', x: 907, z: 33, w: 30, d: 28, h: 14, color: '#e6ccb2', signText: 'TROVA LAVORO', neonColor: '#f59e0b', doorSide: 'N', style: 'concrete_midrise' });
-    this._addBuilding({ id: 'piet_bank', name: 'Filiale Banca Pietralta', type: 'bank', city: 'Pietralta', x: 973, z: 33, w: 30, d: 28, h: 14, color: '#ddb892', signText: 'BANCA PIETRALTA €', neonColor: '#22c55e', doorSide: 'N', style: 'concrete_midrise' });
-    this._addBuilding({ id: 'piet_market', name: 'Bottega di Pietralta', type: 'market', city: 'Pietralta', x: 907, z: 99, w: 26, d: 26, h: 10, color: '#e9c46a', signText: 'BOTTEGA PIETRALTA', neonColor: '#f59e0b', doorSide: 'N', style: 'concrete_house', shapeVariant: 0 });
-    this._addBuilding({ id: 'piet_hotel', name: 'Locanda Torre Pietralta', type: 'tower', city: 'Pietralta', x: 973, z: -99, w: 28, d: 28, h: 32, color: '#c9ada7', signText: 'HOTEL PIETRALTA', neonColor: '#38bdf8', doorSide: 'S', hasElevator: true, style: 'concrete_midrise' });
-    // Buyable Rustic Hilltop House in Pietralta (#185)
-    this._addBuilding({ id: 'casa_pietralta', name: 'Casa Rustica Pietralta', type: 'home_rustic', city: 'Pietralta', x: 907, z: -99, w: 22, d: 20, h: 9.5, color: '#e09f7d', signText: 'CASA RUSTICA', neonColor: '#f59e0b', doorSide: 'S', style: 'concrete_house', shapeVariant: 0 });
-    for (const [hx, hz, hv] of [[973, 99, 1], [1038, -33, 2], [1038, 33, 3]]) {
-      this._addBuilding({ id: `piet_h_${hv}`, name: 'Casa Pietralta', type: 'deco', city: 'Pietralta', x: hx, z: hz, w: 22, d: 20, h: 8 + (hv % 3) * 2, color: hv % 2 === 0 ? '#e6b89c' : '#d8b499', style: 'concrete_house', shapeVariant: 0, enterable: false });
+    // =========================================================
+    // 4. LINGOTTO (NEW 4th Financial Mega-City around -860, 264)
+    // Connected by Viadotto A4 Sud! Features Financial Skyscrapers,
+    // Banca Centrale Lingotto, Piazza della Moneta, and the
+    // Zecca di Stato Lingotto ("Fabbrica dei Soldi")!
+    // =========================================================
+    // Zecca di Stato Lingotto (Fabbrica dei Soldi) — Flagship enterable building!
+    this._addBuilding({
+      id: 'lingotto_zecca', name: 'Zecca di Stato Lingotto (Fabbrica dei Soldi)', type: 'zecca', city: 'Lingotto',
+      x: -893, z: 231, w: 40, d: 36, h: 24, color: '#e5e0d5',
+      signText: 'ZECCA DI STATO • FABBRICA SOLDI', neonColor: '#facc15', doorSide: 'S', style: 'zecca_monument'
+    });
+    // Banca Centrale Lingotto
+    this._addBuilding({
+      id: 'lingotto_bank', name: 'Banca Centrale di Lingotto', type: 'bank', city: 'Lingotto',
+      x: -827, z: 231, w: 38, d: 36, h: 64, color: '#d4a017',
+      signText: 'BANCA CENTRALE LINGOTTO €', neonColor: '#22c55e', doorSide: 'S', style: 'glass_skyscraper', shapeVariant: 2
+    });
+    // Piazza della Moneta right in front of Zecca di Stato (-893, 297)
+    this.parkBlocks.push({ bx: -893, bz: 297, kind: 'plaza' });
+    this._addBuilding({
+      id: 'lingotto_jobs', name: 'Borsa & Trova Lavoro Lingotto', type: 'jobs', city: 'Lingotto',
+      x: -827, z: 297, w: 36, d: 34, h: 52, color: '#0ea5e9',
+      signText: 'BORSA & LAVORO LINGOTTO', neonColor: '#f59e0b', doorSide: 'N', style: 'glass_skyscraper', shapeVariant: 0
+    });
+    this._addBuilding({
+      id: 'lingotto_hospital', name: 'Clinica Finanziaria Lingotto', type: 'hospital', city: 'Lingotto',
+      x: -761, z: 231, w: 34, d: 30, h: 22, color: '#dbeafe',
+      signText: 'OSPEDALE LINGOTTO', neonColor: '#38bdf8', doorSide: 'S', style: 'modern'
+    });
+    this._addBuilding({
+      id: 'lingotto_er', name: 'Pronto Soccorso Lingotto', type: 'er', city: 'Lingotto',
+      x: -761, z: 297, w: 32, d: 28, h: 14, color: '#f1f5f9',
+      signText: '✚ PS LINGOTTO', neonColor: '#ef4444', doorSide: 'N', style: 'modern'
+    });
+    this._addBuilding({
+      id: 'lingotto_gunshop', name: 'Armeria Blindata Lingotto', type: 'gunshop', city: 'Lingotto',
+      x: -959, z: 231, w: 30, d: 28, h: 14, color: '#475569',
+      signText: 'ARMERIA LINGOTTO', neonColor: '#f97316', doorSide: 'S', style: 'modern'
+    });
+    this._addBuilding({
+      id: 'lingotto_tower', name: 'Torre Aurum Lingotto', type: 'tower', city: 'Lingotto',
+      x: -893, z: 165, w: 36, d: 36, h: 96, color: '#f59e0b',
+      signText: 'TORRE AURUM [ASCENSORE]', neonColor: '#facc15', doorSide: 'S', hasElevator: true, style: 'glass_skyscraper', shapeVariant: 2
+    });
+    this._addBuilding({
+      id: 'lingotto_market', name: 'Market Lingotto', type: 'market', city: 'Lingotto',
+      x: -959, z: 297, w: 32, d: 28, h: 14, color: '#334155',
+      signText: 'SUPERMERCATO LINGOTTO', neonColor: '#22c55e', doorSide: 'N', style: 'modern'
+    });
+    this.parkBlocks.push({ bx: -761, bz: 165, kind: 'park' });
+    this.parkBlocks.push({ bx: -761, bz: 363, kind: 'parking' });
+    // Financial skyscrapers filling the remaining Lingotto 4x4 grid blocks
+    for (const [lx, lz, lh, lv] of [
+      [-827, 165, 78, 0], [-959, 165, 56, 1], [-959, 363, 46, 2], [-893, 363, 68, 0], [-827, 363, 62, 1]
+    ]) {
+      this._addBuilding({
+        id: `ling_sky_${lv}_${lx}_${lz}`, name: 'Grattacielo Finanziario Lingotto', type: 'deco', city: 'Lingotto',
+        x: lx, z: lz, w: 34, d: 34, h: lh,
+        color: lv === 2 ? '#d4a017' : '#0284c7', style: 'glass_skyscraper', shapeVariant: lv,
+        neonColor: lv === 2 ? '#facc15' : '#38bdf8', enterable: false
+      });
     }
 
     this.trashPoints = [
@@ -1420,20 +1152,23 @@ export class OpenWorld {
       { x: 66, z: -66, label: 'Corso Banca' },
       { x: 0, z: -132, label: 'Quartiere Nord' },
       { x: 132, z: 66, label: 'Galleria Sud' },
-      { x: -198, z: 132, label: 'Quartiere Residenziale Ovest' }
+      { x: -860, z: 264, label: 'Distretto Lingotto' }
     ];
   }
 
-  // Physical Wall ATMs (#190), Rooftop 'H' Helipads (#147), Valverde Piazza Fountain & Pietralta Panoramic Belvedere
+  // Physical Wall ATMs (all 4 cities), Rooftop 'H' Helipads, Valverde Piazza Fountain + Promenade,
+  // Pietralta Panoramic Belvedere Parapet Walls, and Lingotto Monumental Gold Coin Sculpture!
   _buildPhysicalATMsAndTownDetails() {
-    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.35 });
-    const screenMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 1.2 });
-    const padMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide });
+    const bodyMat = getLambertMaterial(0x1e293b);
+    const screenMat = getBasicMaterial(0x38bdf8);
+    const padMat = getBasicMaterial(0x22c55e, { side: THREE.DoubleSide });
 
     const atmConfigs = [
-      { id: 'atm_banca', label: 'Bancomat Banca Centrale', x: 119.8, z: -16, rotY: Math.PI / 2 },
+      { id: 'atm_banca', label: 'Bancomat Banca Centrale', x: 119.5, z: -16, rotY: Math.PI / 2 },
       { id: 'atm_market', label: 'Bancomat Supermercato EuroFresh', x: -13.2, z: -86, rotY: Math.PI / 2 },
-      { id: 'atm_valverde', label: 'Bancomat Piazza Valverde', x: 48.8, z: -844, rotY: Math.PI / 2 }
+      { id: 'atm_valverde', label: 'Bancomat Piazza Valverde', x: 48.8, z: -844, rotY: Math.PI / 2 },
+      { id: 'atm_pietralta', label: 'Bancomat Borgo Pietralta', x: 956, z: 33, rotY: -Math.PI / 2 },
+      { id: 'atm_lingotto', label: 'Bancomat Zecca Lingotto', x: -872, z: 251, rotY: 0 }
     ];
     for (const a of atmConfigs) {
       const g = new THREE.Group();
@@ -1441,31 +1176,31 @@ export class OpenWorld {
       box.position.y = 1.02;
       const scr = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.48), screenMat);
       scr.position.set(0, 1.38, 0.37);
-      const ring = new THREE.Mesh(new THREE.RingGeometry(0.75, 1.0, 20), padMat);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.75, 1.0, 18), padMat);
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(0, 0.06, 1.35);
       g.add(box, scr, ring);
-      g.position.set(a.x, getGroundHeight(a.x, a.z), a.z);
+      g.position.set(a.x, ROAD_Y.SIDEWALK, a.z);
       g.rotation.y = a.rotY;
       this.scene.add(g);
       this.atms.push({
-        id: a.id,
-        label: a.label,
+        id: a.id, label: a.label,
         x: a.x + Math.sin(a.rotY) * 1.35,
         z: a.z + Math.cos(a.rotY) * 1.35
       });
     }
 
-    // Rooftop 'H' Helipad markings on Ospedale Metropoli (-33,-33, h=28), Horizon Corp (33,33, h=122) & Torri Sud (-33,99, h=78)
-    const hWhite = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
-    const hRingMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide });
+    // Rooftop 'H' Helipads (Metropoli + Lingotto)
+    const hWhite = getBasicMaterial(0xf8fafc);
+    const hRingMat = getBasicMaterial(0xfacc15, { side: THREE.DoubleSide });
     for (const rp of [
       { x: -33, y: 28.9, z: -33, r: 6.2 },
       { x: 33, y: 126.1, z: 33, r: 6.5 },
-      { x: -33, y: 79.8, z: 99, r: 6.0 }
+      { x: -33, y: 79.8, z: 99, r: 6.0 },
+      { x: -827, y: 66.2, z: 231, r: 6.2 }
     ]) {
       const hg = new THREE.Group();
-      const rMesh = new THREE.Mesh(new THREE.RingGeometry(rp.r - 0.55, rp.r, 24), hRingMat);
+      const rMesh = new THREE.Mesh(new THREE.RingGeometry(rp.r - 0.55, rp.r, 20), hRingMat);
       rMesh.rotation.x = -Math.PI / 2;
       const lBar = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 4.8), hWhite);
       lBar.rotation.x = -Math.PI / 2; lBar.position.set(-1.4, 0.02, 0);
@@ -1477,155 +1212,166 @@ export class OpenWorld {
       this.scene.add(hg);
     }
 
-    // Valverde Piazza Coastal Fountain + Belltower at (-68, -948)
-    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.75 });
-    const waterMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.15, metalness: 0.25 });
-    const fY = getGroundHeight(-68, -948);
+    // 1. VALVERDE: Raised Coastal Seafront Promenade + Piazza Fountain + Church Belltower
+    const stoneMat = getLambertMaterial(0xd6d3d1);
+    const waterMat = getLambertMaterial(0x38bdf8);
+    const prom = new THREE.Mesh(new THREE.BoxGeometry(240, 0.45, 10), stoneMat);
+    prom.position.set(0, 0.24, -1018);
+    this.scene.add(prom);
     const fGrp = new THREE.Group();
-    const basin = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.5, 0.9, 16), stoneMat);
+    const basin = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.8, 0.9, 14), stoneMat);
     basin.position.y = 0.45;
-    const pool = new THREE.Mesh(new THREE.CircleGeometry(2.8, 16), waterMat);
-    pool.rotation.x = -Math.PI / 2; pool.position.y = 0.82;
-    const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.65, 2.4, 10), stoneMat);
-    spire.position.y = 1.4;
+    const pool = new THREE.Mesh(new THREE.CircleGeometry(3.0, 14), waterMat);
+    pool.rotation.x = -Math.PI / 2; pool.position.y = 0.84;
+    const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.65, 2.6, 10), stoneMat);
+    spire.position.y = 1.5;
     fGrp.add(basin, pool, spire);
-    fGrp.position.set(-68, fY, -948);
+    fGrp.position.set(0, ROAD_Y.SIDEWALK, -946);
     this.scene.add(fGrp);
-    this._registerStaticCircle(-68, -948, 3.5, 'prop');
+    this._registerStaticCircle(0, -946, 3.8, 'prop');
+    // Valverde Belltower beside Municipio
+    const bTower = new THREE.Mesh(new THREE.BoxGeometry(4.2, 26, 4.2), getLambertMaterial(0xf4ebd9));
+    bTower.position.set(114, 13.2, -913);
+    const bSpire = new THREE.Mesh(new THREE.ConeGeometry(3.1, 6.2, 4), getLambertMaterial(0xc85a32));
+    bSpire.rotation.y = Math.PI / 4;
+    bSpire.position.set(114, 29.2, -913);
+    this.scene.add(bTower, bSpire);
+    this._registerStaticBox(111.5, 116.5, -915.5, -910.5, 'building');
 
-    // Pietralta Panoramic Belvedere Balcony overlooking the mountain canyon at (852, -46)
-    const bY = getGroundHeight(852, -46);
-    const belv = new THREE.Group();
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(10, 0.5, 16), stoneMat);
-    deck.position.y = 0.25;
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.0, 16), stoneMat);
-    rail.position.set(-4.8, 0.9, 0);
-    belv.add(deck, rail);
-    belv.position.set(852, bY, -46);
-    this.scene.add(belv);
+    // 2. PIETRALTA: Panoramic Stone Parapet Walls on exposed edges + Belvedere overlooking Viadotto A4
+    const wallStoneMat = getLambertMaterial(0xb8a995);
+    for (const [wx, wz, ww, wd] of [
+      [818, -33, 0.8, 46],   // West Belvedere parapet looking down at Viadotto A4!
+      [818, 99, 0.8, 46],
+      [818, -99, 0.8, 46],
+      [940, -142, 240, 0.8]  // North hilltop panoramic parapet
+    ]) {
+      const muretto = new THREE.Mesh(new THREE.BoxGeometry(ww, 1.15, wd), wallStoneMat);
+      muretto.position.set(wx, ROAD_Y.SIDEWALK + 0.55, wz);
+      this.scene.add(muretto);
+      this._registerStaticBox(wx - ww / 2, wx + ww / 2, wz - wd / 2, wz + wd / 2, 'guardrail');
+    }
+
+    // 3. LINGOTTO: Piazza della Moneta — Giant Golden Monumental Euro Coin Sculpture in front of Zecca di Stato!
+    const coinGrp = new THREE.Group();
+    const ped = new THREE.Mesh(new THREE.CylinderGeometry(4.8, 5.4, 1.8, 16), getLambertMaterial(0x334155));
+    ped.position.y = 0.9;
+    const coinRim = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.2, 0.9, 24), getLambertMaterial(0xf59e0b));
+    coinRim.rotation.z = Math.PI / 2;
+    coinRim.position.y = 6.2;
+    const coinCore = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 3.1, 0.96, 20), getLambertMaterial(0xfef08a));
+    coinCore.rotation.z = Math.PI / 2;
+    coinCore.position.y = 6.2;
+    coinGrp.add(ped, coinRim, coinCore);
+    coinGrp.position.set(-893, ROAD_Y.SIDEWALK, 297);
+    this.scene.add(coinGrp);
+    this._registerStaticCircle(-893, 297, 5.2, 'prop');
   }
 
   _buildInstancedEnvironment() {
     const dummy = new THREE.Object3D();
 
-    // 1 & 2. Instanced Mediterranean Flora Groves (Pines, Oaks, Cypresses, Bushes, Rocks, Coastal Palms, Tamarisks, Beach Reeds)
-    // + Urban Parks, Piazzas, Parking Lots & Sidewalk Tree Planters (#61, #72, #73, #74, #75 + Coastal Flora)
+    // 1. Instanced Mediterranean Flora Groves, Urban Parks, Plazas, Parking & Sidewalk Planters (all 4 cities)
     const floraAnim = buildMediterraneanFloraAndParks(
       this.scene,
       getGroundHeight,
       getBridgeElevation,
       (x, z, r, tag) => this._registerStaticCircle(x, z, r, tag),
-      this.parkBlocks
+      this.parkBlocks,
+      this._cityPlanters
     );
     if (this.coastAnim && floraAnim.reedUniforms) {
       this.coastAnim.reedUniforms = floraAnim.reedUniforms;
     }
 
-    // 3. High-Poly Cantilevered Streetlamps strictly recessed away from curves, corners & ramps (#26, #44)
-    const lampList = [];
-    const isInsideRoadOrRamp = (lx, lz) => {
-      // Exclude bridge/ramp corridors & canalized approaches completely
-      if (Math.abs(lx) < 13.8 && lz < -315 && lz > -800) return true;
-      if (Math.abs(lz) < 13.8 && lx > 315 && lx < 850) return true;
-      if (Math.abs(lx + 66) < 13.2 && lz > 320 && lz < 465) return true;
-      // Exclude Metropoli lanes AND intersection corner sweep zones (>= 10.2m from centerline, >= 14.5m from crossroad)
-      if (Math.abs(lx) <= 345 && Math.abs(lz) <= 345) {
-        const dxGrid = Math.abs(lx - Math.round(lx / 66) * 66);
-        const dzGrid = Math.abs(lz - Math.round(lz / 66) * 66);
-        if (dxGrid < 10.2 || dzGrid < 10.2) return true;
-        if (dxGrid < 15.0 && dzGrid < 15.0) return true;
-      }
-      return false;
-    };
-
-    const pushLampSafe = (lp) => {
-      if (!isInsideRoadOrRamp(lp.x, lp.z)) {
-        lampList.push(lp);
-      }
-    };
-
-    // Metropoli sidewalks recessed cleanly inside blocks (offset 10.6m from centerline, mid-block away from corners #26)
-    for (let gx = -330; gx <= 330; gx += 66) {
-      for (let gz = -330; gz <= 264; gz += 66) {
-        pushLampSafe({ x: gx + 10.6, z: gz + 25, y: 0.22, rotY: Math.PI });
-        pushLampSafe({ x: gx - 10.6, z: gz + 41, y: 0.22, rotY: 0 });
+    // 2. Instanced Streetlamps across ALL 4 Cities + Viaducts + Night-Only Warm Ground Light Pools (zero PointLights!)
+    const lampList = [...this._cityLamps];
+    for (const v of VIADUCT_SPLINES) {
+      if (v.peakY <= 0.1) continue;
+      for (let i = 4; i < v.pts.length - 4; i += 5) {
+        const p = v.pts[i];
+        const yaw = Math.atan2(p.tx, p.tz);
+        const off = VIADUCT_SPEC.barrierOffset + 0.3;
+        lampList.push({ x: p.x + p.nx * off, y: p.y + 0.5, z: p.z + p.nz * off, rotY: yaw - Math.PI / 2 });
+        lampList.push({ x: p.x - p.nx * off, y: p.y + 0.5, z: p.z - p.nz * off, rotY: yaw + Math.PI / 2 });
       }
     }
-    // East High Cable-Stayed Viaduct streetlamps mounted strictly on outer parapet ±14.2m (#220)
-    for (let x = 385; x <= 785; x += 44) {
-      const y = getBridgeElevation(x, 0) ?? 0;
-      lampList.push({ x, z: 14.2, y: y + 0.5, rotY: -Math.PI / 2 });
-      lampList.push({ x, z: -14.2, y: y + 0.5, rotY: Math.PI / 2 });
-    }
-    // North Scenic Arch Viaduct streetlamps mounted strictly on outer parapet ±14.2m
-    for (let z = -385; z >= -735; z -= 44) {
-      const y = getBridgeElevation(0, z) ?? 0;
-      lampList.push({ x: 14.2, z, y: y + 0.5, rotY: Math.PI });
-      lampList.push({ x: -14.2, z, y: y + 0.5, rotY: 0 });
-    }
-    // Airport Coastal Boulevard streetlamps (±13.2m from x=-66)
-    for (let z = 366; z <= 438; z += 36) {
-      lampList.push({ x: -52.8, z, y: 0, rotY: Math.PI });
-      lampList.push({ x: -79.2, z, y: 0, rotY: 0 });
-    }
-    // Valverde & Pietralta streetlamps (recessed 10.6m outside road lanes)
-    for (let i = -1; i <= 1; i++) {
-      lampList.push({ x: i * 66 + 10.6, z: -880 + 26, y: 0.12, rotY: Math.PI });
-      lampList.push({ x: 940 + i * 66 + 10.6, z: 26, y: 0.12, rotY: Math.PI });
-    }
 
-    const poleGeo = new THREE.CylinderGeometry(0.11, 0.2, 7.6, 8);
-    const armGeo = new THREE.BoxGeometry(2.4, 0.16, 0.16);
+    const poleGeo = new THREE.CylinderGeometry(0.11, 0.2, 7.4, 6);
+    const armGeo = new THREE.BoxGeometry(2.2, 0.16, 0.16);
     const hoodGeo = new THREE.BoxGeometry(0.85, 0.22, 0.42);
     const bulbGeo = new THREE.BoxGeometry(0.68, 0.12, 0.3);
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.72, roughness: 0.34 });
-    const bulbMat = new THREE.MeshStandardMaterial({
-      color: 0xffefc2,
-      emissive: 0xffc864,
-      emissiveIntensity: 0.0
-    });
-    this.weather.registerNightEmissive(bulbMat, 1.55);
+    const poleMat = getLambertMaterial(0x334155);
+    const bulbMat = new THREE.MeshLambertMaterial({ color: 0xffefc2, emissive: 0xffc864, emissiveIntensity: 0.0 });
+    this.weather.registerNightEmissive(bulbMat, 1.45);
 
     const poles = new THREE.InstancedMesh(poleGeo, poleMat, lampList.length);
     const arms = new THREE.InstancedMesh(armGeo, poleMat, lampList.length);
     const hoods = new THREE.InstancedMesh(hoodGeo, poleMat, lampList.length);
     const bulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, lampList.length);
 
+    // Night-only circular warm ground pool decals under main lamps (opacity 0.22 at night, 0.0 in day, zero PointLight!)
+    const poolGeo = new THREE.PlaneGeometry(11.5, 11.5);
+    poolGeo.rotateX(-Math.PI / 2);
+    this.lampPoolMat = new THREE.MeshBasicMaterial({
+      map: this._tex.lampPool,
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const poolStep = 2; // Every other main lamp gets a wide warm pool for crisp 120 FPS draw speed
+    const poolCount = Math.ceil(lampList.length / poolStep);
+    const pools = new THREE.InstancedMesh(poolGeo, this.lampPoolMat, poolCount);
+
+    let pIdx = 0;
     lampList.forEach((lp, idx) => {
       const cosR = Math.cos(lp.rotY), sinR = Math.sin(lp.rotY);
       dummy.scale.set(1, 1, 1);
       dummy.rotation.set(0, lp.rotY, 0);
-      dummy.position.set(lp.x, lp.y + 3.8, lp.z);
+      dummy.position.set(lp.x, lp.y + 3.7, lp.z);
       dummy.updateMatrix(); poles.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(lp.x + cosR * 1.15, lp.y + 7.55, lp.z - sinR * 1.15);
+      dummy.position.set(lp.x + cosR * 1.05, lp.y + 7.35, lp.z - sinR * 1.05);
       dummy.updateMatrix(); arms.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(lp.x + cosR * 2.15, lp.y + 7.5, lp.z - sinR * 2.15);
+      dummy.position.set(lp.x + cosR * 2.0, lp.y + 7.3, lp.z - sinR * 2.0);
       dummy.updateMatrix(); hoods.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(lp.x + cosR * 2.15, lp.y + 7.36, lp.z - sinR * 2.15);
+      dummy.position.set(lp.x + cosR * 2.0, lp.y + 7.16, lp.z - sinR * 2.0);
       dummy.updateMatrix(); bulbs.setMatrixAt(idx, dummy.matrix);
 
-      this._registerStaticCircle(lp.x, lp.z, 0.35, 'lamp');
+      if (idx % poolStep === 0 && pIdx < poolCount) {
+        dummy.rotation.set(0, 0, 0);
+        dummy.position.set(lp.x + cosR * 2.2, lp.y + 0.04, lp.z - sinR * 2.2);
+        dummy.updateMatrix();
+        pools.setMatrixAt(pIdx++, dummy.matrix);
+      }
+
+      this._registerStaticCircle(lp.x, lp.z, 0.34, 'lamp');
     });
-    poles.instanceMatrix.needsUpdate = true;
-    arms.instanceMatrix.needsUpdate = true;
-    hoods.instanceMatrix.needsUpdate = true;
-    bulbs.instanceMatrix.needsUpdate = true;
-    this.scene.add(poles, arms, hoods, bulbs);
+
+    for (const im of [poles, arms, hoods, bulbs, pools]) {
+      im.instanceMatrix.needsUpdate = true;
+      im.castShadow = im.receiveShadow = false;
+      im.frustumCulled = true;
+      im.computeBoundingSphere();
+      this.scene.add(im);
+    }
+    pools.renderOrder = 1;
+    this.lampPoolMesh = pools;
   }
 
   _buildGpsBeacon() {
     const g = new THREE.Group();
     const beam = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.1, 1.8, 130, 14, 1, true),
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.CylinderGeometry(1.1, 1.8, 130, 12, 1, true),
+      getBasicMaterial(0x38bdf8, { transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false })
     );
     beam.position.y = 65;
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(2.0, 3.0, 28),
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide })
+      new THREE.RingGeometry(2.0, 3.0, 24),
+      getBasicMaterial(0x38bdf8, { side: THREE.DoubleSide })
     );
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.28;
@@ -1646,7 +1392,7 @@ export class OpenWorld {
     }
   }
 
-  // Unified solid collision against buildings, guardrails, seawalls, trees, rocks, lamps & traffic light poles
+  // Unified solid collision against buildings, guardrails, spline viaduct parapets, trees, rocks, lamps & sea buoys
   resolveWallCollision(x, z, radius = 0.8) {
     let rx = x, rz = z, hit = false;
     let nx = 0, nz = 0;
@@ -1701,12 +1447,10 @@ export class OpenWorld {
           if (dSq < minDist * minDist) {
             const dist = Math.sqrt(dSq) || 0.001;
             const push = minDist - dist;
-            const px = dx / dist;
-            const pz = dz / dist;
+            const px = dx / dist, pz = dz / dist;
             rx += px * push;
             rz += pz * push;
-            nx = px;
-            nz = pz;
+            nx = px; nz = pz;
             hit = true;
             hitTag = p.tag;
           }
@@ -1714,37 +1458,48 @@ export class OpenWorld {
       }
     }
 
-    // Outer Ocean Buoy Ring Containment (coastDist > 212m — beaches & coastal sea are 100% open for swimming & boating! #184)
+    // Outer Ocean Buoy Ring Containment (215 units offshore — beaches & coastal sea 100% open!)
     const coastDist = getIslandSignedDistance(rx, rz);
-    if (coastDist > 212) {
+    if (coastDist > 215) {
       const dx = rx - ISLAND_CENTER_X;
       const dz = rz - ISLAND_CENTER_Z;
       const r = Math.hypot(dx, dz) || 1;
-      const push = coastDist - 212;
-      const inX = -dx / r;
-      const inZ = -dz / r;
-      rx += inX * push;
-      rz += inZ * push;
-      nx = inX;
-      nz = inZ;
+      const push = coastDist - 215;
+      rx -= (dx / r) * push;
+      rz -= (dz / r) * push;
+      nx = -dx / r; nz = -dz / r;
       hit = true;
       hitTag = 'sea_buoy';
     }
 
-    // Keep widened 2+2 lane viaduct decks safely contained within parapet lanes (±12.8m) (#25, #220)
-    if (rx > 356 && rx < 816 && Math.abs(rz) < 17) {
-      if (rz < -12.8) { rz = -12.8; hit = true; nx = 0; nz = 1; hitTag = 'guardrail'; }
-      if (rz > 12.8) { rz = 12.8; hit = true; nx = 0; nz = -1; hitTag = 'guardrail'; }
-    }
-    if (rz < -356 && rz > -766 && Math.abs(rx) < 17) {
-      if (rx < -12.8) { rx = -12.8; hit = true; nx = 1; nz = 0; hitTag = 'guardrail'; }
-      if (rx > 12.8) { rx = 12.8; hit = true; nx = -1; nz = 0; hitTag = 'guardrail'; }
+    // Smooth spline parapet containment on elevated 2+2 viaduct decks (A4, A1, A4 Sud)
+    const vInfo = getViaductInfo(rx, rz);
+    if (vInfo && vInfo.viaduct.peakY > 1 && vInfo.roadY > 1.8) {
+      const maxLat = VIADUCT_SPEC.barrierOffset - 0.85 - radius * 0.4;
+      if (Math.abs(vInfo.lat) > maxLat) {
+        // Push softly back inside the carriageway using local spline normal
+        const sign = Math.sign(vInfo.lat);
+        const pen = Math.abs(vInfo.lat) - maxLat;
+        const pts = vInfo.viaduct.pts;
+        let bestI = 0, bestD2 = Infinity;
+        for (let i = 0; i < pts.length; i += 2) {
+          const d2 = (rx - pts[i].x) ** 2 + (rz - pts[i].z) ** 2;
+          if (d2 < bestD2) { bestD2 = d2; bestI = i; }
+        }
+        const pt = pts[bestI];
+        rx -= pt.nx * sign * pen;
+        rz -= pt.nz * sign * pen;
+        nx = -pt.nx * sign;
+        nz = -pt.nz * sign;
+        hit = true;
+        hitTag = 'guardrail';
+      }
     }
 
     return { x: rx, z: rz, hit, nx, nz, hitTag };
   }
 
-  // Updates sliding glass doors, traffic lights, airport gates, ocean/foam/boats/lighthouse/reeds & full AI airliner circuit
+  // Updates sliding doors, traffic lights, airport gates, night lamp pools, toll arms, sea & living skies
   updateDoors(dt, playerPos) {
     const timeSec = performance.now() * 0.001;
     for (let i = 0; i < this.slidingDoors.length; i++) {
@@ -1761,11 +1516,18 @@ export class OpenWorld {
     if (this.trafficLights) {
       this.trafficLights.update(dt);
     }
+    // Night-only warm streetlamp ground pools (opacity 0.22 at evening/night, 0 in daytime)
+    if (this.lampPoolMat && this.weather) {
+      const nightStrength = this.weather.nightFactor ?? (1 - (this.weather.dayFactor ?? 1));
+      const targetOp = nightStrength > 0.25 ? 0.22 * THREE.MathUtils.clamp((nightStrength - 0.25) / 0.4, 0, 1) : 0.0;
+      this.lampPoolMat.opacity = targetOp;
+      if (this.lampPoolMesh) this.lampPoolMesh.visible = targetOp > 0.01;
+    }
+
     if (this.coastAnim) {
       if (this.coastAnim.radarDish) {
         this.coastAnim.radarDish.rotation.y += dt * 1.45;
       }
-      // Animate airport lifting barrier access gates (#43)
       if (this.coastAnim.airportGates) {
         for (const g of this.coastAnim.airportGates) {
           const d = Math.hypot(playerPos.x - g.x, playerPos.z - g.z);
@@ -1774,10 +1536,9 @@ export class OpenWorld {
           g.pivot.rotation.z = g.openAmt * 1.32;
         }
       }
-      // Update Mediterranean sea shader uniforms, foam, moored boats, lighthouse beam & coastal reeds
       updateSeaAndFloraAnimation(this.coastAnim, dt, timeSec, this.weather);
 
-      // Update City Toll Gate arms (open if paid, smashed, or AI traffic passing)
+      // Update 4 City Toll Gate arms: hinged on right pillar, rotating from rotation.z = 0 (closed) to Math.PI * 0.48 (open)!
       if (this.tollGates) {
         for (const tg of this.tollGates) {
           if (tg.smashedTimer > 0) tg.smashedTimer = Math.max(0, tg.smashedTimer - dt);
@@ -1786,12 +1547,11 @@ export class OpenWorld {
           const target = isOpen ? 1 : 0;
           tg.openAmt += (target - tg.openAmt) * Math.min(1, dt * 6.5);
           for (const arm of tg.arms) {
-            arm.pivot.rotation.z = arm.side * tg.openAmt * 1.32;
+            arm.pivot.rotation.z = tg.openAmt * (Math.PI * 0.48);
           }
         }
       }
 
-      // Update Living Skies (#219): 2 High-Altitude Orbiting Airliners + 2 Helipad-Cycling AI Helicopters
       if (this.coastAnim.highOrbitAirliners) {
         for (const ha of this.coastAnim.highOrbitAirliners) {
           ha.angle += ha.speed * dt;
@@ -1815,15 +1575,11 @@ export class OpenWorld {
             if (h.timer <= 0) h.phase = 'takeoff';
           } else if (h.phase === 'takeoff') {
             h.y += 12 * dt;
-            if (h.y >= Math.max(curPad.y + 24, h.cruiseAlt)) {
-              h.phase = 'cruise';
-            }
+            if (h.y >= Math.max(curPad.y + 24, h.cruiseAlt)) h.phase = 'cruise';
           } else if (h.phase === 'cruise') {
-            const dx = nxtPad.x - h.x;
-            const dz = nxtPad.z - h.z;
+            const dx = nxtPad.x - h.x, dz = nxtPad.z - h.z;
             const dist = Math.hypot(dx, dz);
-            const targetH = Math.atan2(-dx, -dz);
-            let dh = targetH - h.heading;
+            let dh = Math.atan2(-dx, -dz) - h.heading;
             while (dh > Math.PI) dh -= Math.PI * 2;
             while (dh < -Math.PI) dh += Math.PI * 2;
             h.heading += dh * Math.min(1, dt * 2.5);
@@ -1854,7 +1610,6 @@ export class OpenWorld {
         }
       }
 
-      // Full-runway commercial AI airliner state machine: yields to player on runway, smooth roll/rotate/climb, y >= 88m circuit (#36, #49, #51)
       const playerOnRunway = playerPos &&
         playerPos.x >= -275 && playerPos.x <= 215 &&
         Math.abs(playerPos.z - 598) < 22 &&
@@ -1867,24 +1622,17 @@ export class OpenWorld {
           a.mesh.rotation.set(0, 0, 0);
           if (!playerOnRunway) {
             a.timer -= dt;
-            if (a.timer <= 0) {
-              a.state = 'takeoff_roll';
-              a.speed = 4;
-            }
+            if (a.timer <= 0) { a.state = 'takeoff_roll'; a.speed = 4; }
           }
         } else if (a.state === 'takeoff_roll') {
           a.speed = Math.min(68, a.speed + 16.5 * dt);
           a.x += a.speed * dt;
           const rotT = THREE.MathUtils.clamp((a.x - 10) / 85, 0, 1);
           const pitch = rotT * 0.21;
-          if (a.x > 65) {
-            a.y += Math.sin(pitch) * a.speed * dt;
-          }
+          if (a.x > 65) a.y += Math.sin(pitch) * a.speed * dt;
           a.mesh.position.set(a.x, a.y, 598);
           a.mesh.rotation.set(0, 0, pitch);
-          if (a.x >= 165) {
-            a.state = 'rotate_climb';
-          }
+          if (a.x >= 165) a.state = 'rotate_climb';
         } else if (a.state === 'rotate_climb') {
           a.speed = Math.min(78, a.speed + 8 * dt);
           a.x += a.speed * dt;
@@ -1892,35 +1640,23 @@ export class OpenWorld {
           const pitch = a.y < 92 ? 0.20 : THREE.MathUtils.lerp(0.20, 0.04, (a.y - 92) / 4);
           a.mesh.position.set(a.x, a.y, 598);
           a.mesh.rotation.set(0, 0, pitch);
-          if (a.x >= 460 && a.y >= 92) {
-            a.state = 'coastal_circuit';
-            a.circuitT = 0;
-          }
+          if (a.x >= 460 && a.y >= 92) { a.state = 'coastal_circuit'; a.circuitT = 0; }
         } else if (a.state === 'coastal_circuit') {
-          // Wide elevated scenic circuit strictly over the open ocean (y >= 94m everywhere!)
           a.circuitT += dt * 0.036;
           const t = Math.min(1, a.circuitT);
           const ang = -Math.PI * 0.5 + t * Math.PI * 1.5;
-          const cx = -90, cz = 960;
-          const rx = 550, rz = 362;
+          const cx = -90, cz = 960, rx = 550, rz = 362;
           const x = cx + Math.cos(ang) * rx;
           const z = cz + Math.sin(ang) * rz;
-          const dx = -Math.sin(ang) * rx;
-          const dz = Math.cos(ang) * rz;
+          const dx = -Math.sin(ang) * rx, dz = Math.cos(ang) * rz;
           const alt = 94 + Math.sin(t * Math.PI) * 46;
           a.x = x; a.y = alt; a.z = z;
           a.mesh.position.set(x, alt, z);
           a.mesh.rotation.set(0.22, Math.atan2(-dz, dx), 0);
-          if (t >= 1) {
-            a.state = 'final_approach';
-            a.circuitT = 0;
-          }
+          if (t >= 1) { a.state = 'final_approach'; a.circuitT = 0; }
         } else if (a.state === 'final_approach') {
-          // If player is occupying runway during approach, stay high (go-around at y = 94m!)
           if (playerOnRunway && a.x < -300) {
-            a.state = 'coastal_circuit';
-            a.circuitT = 0.08;
-            continue;
+            a.state = 'coastal_circuit'; a.circuitT = 0.08; continue;
           }
           a.circuitT += dt * 0.11;
           const t = Math.min(1, a.circuitT);
@@ -1929,10 +1665,7 @@ export class OpenWorld {
           a.z = 598;
           a.mesh.position.set(a.x, a.y, a.z);
           a.mesh.rotation.set(0, 0, -0.10 * (1 - t * 0.6));
-          if (t >= 1) {
-            a.state = 'hold_threshold';
-            a.timer = 5.5;
-          }
+          if (t >= 1) { a.state = 'hold_threshold'; a.timer = 5.5; }
         }
       }
     }

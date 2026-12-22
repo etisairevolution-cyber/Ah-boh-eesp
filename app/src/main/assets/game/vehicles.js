@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import { getSurfaceHeight, getTerrainHeight, getSurfaceType } from './world.js';
 import { SEA_LEVEL, waterHeight, LIDO_DOCK_POS, getIslandSignedDistance } from './world_flora.js';
 import { buildAmbientHelicopterMesh } from './world_landmarks.js';
+import { ROAD_GRAPH, CITY_DEFS } from './road_network.js';
+import { getSharedTextures, getLambertMaterial } from './materials.js';
+import { ROAD_GRAPH, CITY_DEFS } from './road_network.js';
+import { getSharedTextures, getLambertMaterial } from './materials.js';
 
 // High-Poly Vehicle, Boat, Helicopter & Aircraft specifications with realistic physical parameters
 export const VEHICLE_SPECS = {
@@ -116,45 +120,32 @@ _hubGeo.rotateZ(Math.PI / 2);
 const _spokeGeo = new THREE.BoxGeometry(0.36, 0.48, 0.055);
 const _caliperGeo = new THREE.BoxGeometry(0.28, 0.16, 0.12);
 
-const _tireMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
-const _rimMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.9, roughness: 0.16 });
-const _caliperMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, metalness: 0.4, roughness: 0.3 });
-const _glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0f172a, metalness: 0.22, roughness: 0.06, clearcoat: 1.0, transparent: true, opacity: 0.58 });
-const _bumperMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.48, roughness: 0.45 });
-const _chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.92, roughness: 0.14 });
-const _headlightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff3c4, emissiveIntensity: 0.05 });
+const _tireMat = getLambertMaterial(0x111827);
+const _rimMat = getLambertMaterial(0xe2e8f0);
+const _caliperMat = getLambertMaterial(0xdc2626);
+const _glassMat = getLambertMaterial(0x0f172a, { transparent: true, opacity: 0.62 });
+const _bumperMat = getLambertMaterial(0x1e293b);
+const _chromeMat = getLambertMaterial(0xe2e8f0);
+const _headlightMat = new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0xfff3c4, emissiveIntensity: 0.05 });
 // Cone tip at +Z (headlight lens), wide beam opening strictly forward toward -Z!
 const _coneGeo = new THREE.ConeGeometry(1.55, 8.2, 14, 1, true);
 _coneGeo.rotateX(Math.PI / 2);
 const _coneMat = new THREE.MeshBasicMaterial({ color: 0xfff4d2, transparent: true, opacity: 0.055, side: THREE.DoubleSide, depthWrite: false });
 
-// Soft radial ground contact shadow texture shared across all vehicles, player & NPCs
-function createContactShadowTexture() {
-  const c = document.createElement('canvas');
-  c.width = 128; c.height = 128;
-  const ctx = c.getContext('2d');
-  const g = ctx.createRadialGradient(64, 64, 12, 64, 64, 62);
-  g.addColorStop(0, 'rgba(0,0,0,0.88)');
-  g.addColorStop(0.55, 'rgba(0,0,0,0.52)');
-  g.addColorStop(1, 'rgba(0,0,0,0.0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 128, 128);
-  const tex = new THREE.CanvasTexture(c);
-  return tex;
-}
-const _contactShadowTex = createContactShadowTexture();
+// Shared soft radial ground contact shadow texture (Section 1.3: opacity 0.55, depthWrite false, renderOrder 1)
+const _contactShadowTex = getSharedTextures().contactShadow;
 const _contactShadowMat = new THREE.MeshBasicMaterial({
   map: _contactShadowTex,
   transparent: true,
-  opacity: 0.56,
+  opacity: 0.55,
   depthWrite: false,
   polygonOffset: true,
   polygonOffsetFactor: -1,
   polygonOffsetUnits: -1
 });
 
-export function attachContactShadow(parent, w = 1.0, l = 1.0, opacity = 0.52) {
-  const mat = opacity === 0.56 ? _contactShadowMat : new THREE.MeshBasicMaterial({
+export function attachContactShadow(parent, w = 1.0, l = 1.0, opacity = 0.55) {
+  const mat = Math.abs(opacity - 0.55) < 0.02 ? _contactShadowMat : new THREE.MeshBasicMaterial({
     map: _contactShadowTex,
     transparent: true,
     opacity,
@@ -165,7 +156,10 @@ export function attachContactShadow(parent, w = 1.0, l = 1.0, opacity = 0.52) {
   });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, l), mat);
   mesh.rotation.x = -Math.PI / 2;
-  mesh.position.y = 0.04;
+  mesh.position.y = 0.03;
+  mesh.renderOrder = 1;
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
   if (parent) parent.add(mesh);
   return mesh;
 }
@@ -230,16 +224,16 @@ function buildHighPolyPrivateJetMesh() {
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
 
-  const whiteMat = new THREE.MeshPhysicalMaterial({ color: 0xf8fafc, metalness: 0.3, roughness: 0.18, clearcoat: 1.0 });
-  const stripeMat = new THREE.MeshPhysicalMaterial({ color: 0x0284c7, metalness: 0.45, roughness: 0.22, clearcoat: 1.0 });
-  const canopyMat = new THREE.MeshPhysicalMaterial({ color: 0x0f172a, metalness: 0.25, roughness: 0.06, clearcoat: 1.0, transparent: true, opacity: 0.75 });
-  const glowMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 2.2 });
+  const whiteMat = getLambertMaterial(0xf8fafc);
+  const stripeMat = getLambertMaterial(0x0284c7);
+  const canopyMat = getLambertMaterial(0x0f172a, { transparent: true, opacity: 0.75 });
+  const glowMat = new THREE.MeshLambertMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 1.4 });
 
   // Sleek cylindrical fuselage along -Z forward
   const fuse = new THREE.Mesh(new THREE.CylinderGeometry(0.88, 0.88, 9.2, 22), whiteMat);
   fuse.rotation.x = Math.PI / 2;
   fuse.position.y = 1.45;
-  fuse.castShadow = true;
+  fuse.castShadow = false;
   bodyGroup.add(fuse);
 
   const nose = new THREE.Mesh(new THREE.ConeGeometry(0.88, 3.2, 22), whiteMat);
@@ -269,7 +263,7 @@ function buildHighPolyPrivateJetMesh() {
 
   const wingR = new THREE.Mesh(wingGeo, whiteMat);
   wingR.position.set(0.6, 1.22, 0);
-  wingR.castShadow = true;
+  wingR.castShadow = false;
   bodyGroup.add(wingR);
 
   const wingL = wingR.clone();
@@ -337,9 +331,9 @@ function buildSeaplaneMesh(overrideColor = null) {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
-  const mainMat = new THREE.MeshPhysicalMaterial({ color: overrideColor || spec.color, metalness: 0.25, roughness: 0.25, clearcoat: 0.85 });
-  const accentMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.35 });
-  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.32 });
+  const mainMat = getLambertMaterial(overrideColor || spec.color);
+  const accentMat = getLambertMaterial(0x0284c7);
+  const whiteMat = getLambertMaterial(0xf8fafc);
 
   const fuse = new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.56, 8.2, 16), mainMat);
   fuse.rotation.x = Math.PI / 2; fuse.position.y = 1.95;
@@ -398,9 +392,9 @@ function buildPlayableBoeingMesh(overrideColor = null) {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
-  const whiteMat = new THREE.MeshPhysicalMaterial({ color: 0xf8fafc, metalness: 0.26, roughness: 0.2, clearcoat: 0.9 });
-  const accentMat = new THREE.MeshPhysicalMaterial({ color: overrideColor || 0x0284c7, metalness: 0.35, roughness: 0.24, clearcoat: 0.85 });
-  const metalMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.22 });
+  const whiteMat = getLambertMaterial(0xf8fafc);
+  const accentMat = getLambertMaterial(overrideColor || 0x0284c7);
+  const metalMat = getLambertMaterial(0x94a3b8);
 
   const fuse = new THREE.Mesh(new THREE.CylinderGeometry(1.65, 1.65, 17.5, 18), whiteMat);
   fuse.rotation.x = Math.PI / 2; fuse.position.y = 2.6;
@@ -448,8 +442,8 @@ function buildTouringPlaneMesh(overrideColor = null) {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
-  const whiteMat = new THREE.MeshPhysicalMaterial({ color: 0xf8fafc, metalness: 0.2, roughness: 0.26, clearcoat: 0.8 });
-  const accentMat = new THREE.MeshStandardMaterial({ color: overrideColor || spec.color, roughness: 0.35 });
+  const whiteMat = getLambertMaterial(0xf8fafc);
+  const accentMat = getLambertMaterial(overrideColor || spec.color);
 
   const fuse = new THREE.Mesh(new THREE.BoxGeometry(1.38, 1.32, 6.8), whiteMat);
   fuse.position.set(0, 1.32, 0);
@@ -514,9 +508,9 @@ function buildBoatMesh(overrideColor = null) {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
-  const hullMat = new THREE.MeshPhysicalMaterial({ color: overrideColor || 0xf8fafc, metalness: 0.15, roughness: 0.22, clearcoat: 0.9 });
-  const stripeMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.3 });
-  const deckMat = new THREE.MeshStandardMaterial({ color: 0xd6bfa2, roughness: 0.72 });
+  const hullMat = getLambertMaterial(overrideColor || 0xf8fafc);
+  const stripeMat = getLambertMaterial(0x0284c7);
+  const deckMat = getLambertMaterial(0xd6bfa2);
 
   const hull = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.95, 5.2), hullMat);
   hull.position.set(0, 0.55, 0.4);
@@ -552,8 +546,8 @@ function buildScooterMesh(overrideColor = null) {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
-  const paintMat = new THREE.MeshPhysicalMaterial({ color: overrideColor || spec.color, metalness: 0.35, roughness: 0.25, clearcoat: 0.85 });
-  const seatMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72 });
+  const paintMat = getLambertMaterial(overrideColor || spec.color);
+  const seatMat = getLambertMaterial(0x1e293b);
 
   const frame = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.52, 1.35), paintMat);
   frame.position.set(0, 0.54, 0.1);
@@ -621,23 +615,17 @@ export function buildSculptedVehicleMesh(type, overrideColor = null) {
   extrudeGeo.center();
   extrudeGeo.rotateY(Math.PI / 2);
 
-  const bodyMat = new THREE.MeshPhysicalMaterial({
-    color: overrideColor !== null ? overrideColor : spec.color,
-    metalness: 0.52,
-    roughness: 0.24,
-    clearcoat: 0.75,
-    clearcoatRoughness: 0.1
-  });
+  const bodyMat = getLambertMaterial(overrideColor !== null ? overrideColor : spec.color);
 
   const chassis = new THREE.Mesh(extrudeGeo, bodyMat);
   chassis.position.y = spec.isGarbageTruck ? 1.55 : spec.emergency === 'ambulance' ? 1.35 : 0.96;
-  chassis.castShadow = true;
-  chassis.receiveShadow = true;
+  chassis.castShadow = false;
+  chassis.receiveShadow = false;
   bodyGroup.add(chassis);
 
   // Police white livery stripe along sides + hood badge
   if (spec.emergency === 'police') {
-    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25, metalness: 0.2 });
+    const stripeMat = getLambertMaterial(0xf8fafc);
     const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.22, spec.length * 0.78), stripeMat);
     sideL.position.set(-spec.width * 0.505, 0.82, 0);
     const sideR = sideL.clone();
@@ -704,11 +692,16 @@ export function buildSculptedVehicleMesh(type, overrideColor = null) {
     bodyGroup.add(exh);
   }
 
-  // Per-vehicle brake taillight material (controlled emissive so bloom never washes out chassis)
-  const taillightMat = new THREE.MeshStandardMaterial({
+  // Per-vehicle brake taillight & white reverse-light materials
+  const taillightMat = new THREE.MeshLambertMaterial({
     color: 0xdc2626,
     emissive: 0xff2438,
-    emissiveIntensity: 0.4
+    emissiveIntensity: 0.08
+  });
+  const reverseMat = new THREE.MeshLambertMaterial({
+    color: 0xf8fafc,
+    emissive: 0xffffff,
+    emissiveIntensity: 0.02
   });
 
   const cones = [];
@@ -727,6 +720,10 @@ export function buildSculptedVehicleMesh(type, overrideColor = null) {
     const tl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.17, 0.12), taillightMat);
     tl.position.set(sx, 0.74, rearZ + 0.02);
     bodyGroup.add(tl);
+
+    const revL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.11, 0.11), reverseMat);
+    revL.position.set(sx * 0.64, 0.64, rearZ + 0.03);
+    bodyGroup.add(revL);
   }
 
   // Emergency roof lightbar (Police / Ambulance — crisp red #ff2438 & blue #1e78ff, capped emissive!)
@@ -735,11 +732,11 @@ export function buildSculptedVehicleMesh(type, overrideColor = null) {
     const barY = spec.emergency === 'ambulance' ? 2.38 : 1.68;
     const bar = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.12, 0.3), _bumperMat);
     bar.position.set(0, barY, -0.1);
-    const matL = new THREE.MeshStandardMaterial({ color: 0x1e78ff, emissive: 0x1e78ff, emissiveIntensity: 1.5 });
-    const matR = new THREE.MeshStandardMaterial({
+    const matL = new THREE.MeshLambertMaterial({ color: 0x1e78ff, emissive: 0x1e78ff, emissiveIntensity: 1.45 });
+    const matR = new THREE.MeshLambertMaterial({
       color: spec.emergency === 'police' ? 0xff2438 : 0xffffff,
       emissive: spec.emergency === 'police' ? 0xff2438 : 0x1e78ff,
-      emissiveIntensity: 1.5
+      emissiveIntensity: 1.45
     });
     const lightL = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.19, 0.24), matL);
     lightL.position.set(-0.35, barY + 0.09, -0.1);
@@ -749,14 +746,8 @@ export function buildSculptedVehicleMesh(type, overrideColor = null) {
     strobes = { matL, matR };
   }
 
-  // Ground contact shadow quad directly beneath vehicle base (anchors car visually to asphalt & grass)
-  const contactShadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(spec.width * 1.24, spec.length * 1.12),
-    _contactShadowMat
-  );
-  contactShadow.rotation.x = -Math.PI / 2;
-  contactShadow.position.y = 0.045;
-  root.add(contactShadow);
+  // Ground contact shadow quad directly beneath vehicle base (opacity 0.55, renderOrder 1, dynamically grounded)
+  const contactShadow = attachContactShadow(root, spec.width * 1.24, spec.length * 1.12, 0.55);
 
   // 4 High-Poly wheels positioned flush/visible outside sculpted arches with active steering pivots
   const wheelZ = spec.length * 0.31;
@@ -780,7 +771,7 @@ export function buildSculptedVehicleMesh(type, overrideColor = null) {
     if (isFront) frontPivots.push(pivot);
   }
 
-  return { root, bodyGroup, wheels, frontPivots, cones, strobes, taillightMat, driverMesh, spec };
+  return { root, bodyGroup, wheels, frontPivots, cones, strobes, taillightMat, reverseMat, driverMesh, contactShadow, spec };
 }
 
 // High-Poly Articulated Humanoid Rig scaled to realistic ~1.75m relative to vehicle roofs
@@ -790,19 +781,19 @@ export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a
   const pelvis = new THREE.Group();
   pelvis.position.y = 0.94;
   root.add(pelvis);
-  const contactShadow = attachContactShadow(root, 0.92, 0.92, 0.48);
+  const contactShadow = attachContactShadow(root, 0.92, 0.92, 0.55);
 
-  const skinMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.6 });
-  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.52 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsColor, roughness: 0.7 });
-  const shoeMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.55 });
-  const beltMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.4, roughness: 0.4 });
-  const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.85, roughness: 0.2 });
+  const skinMat = getLambertMaterial(skinColor);
+  const shirtMat = getLambertMaterial(shirtColor);
+  const pantsMat = getLambertMaterial(pantsColor);
+  const shoeMat = getLambertMaterial(0x111827);
+  const beltMat = getLambertMaterial(0x0f172a);
+  const goldMat = getLambertMaterial(0xfacc15);
 
   // Sculpted torso + waist belt + chest detail
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 0.64, 14), shirtMat);
   torso.position.y = 0.34;
-  torso.castShadow = true;
+  torso.castShadow = false;
   pelvis.add(torso);
 
   const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.195, 0.08, 14), beltMat);
@@ -815,7 +806,7 @@ export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a
     badge.rotation.y = Math.PI;
     pelvis.add(badge);
   } else if (hasBackpack) {
-    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.38, 0.15), new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 }));
+    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.38, 0.15), getLambertMaterial(0x334155));
     pack.position.set(0, 0.38, 0.24);
     pelvis.add(pack);
   }
@@ -828,25 +819,25 @@ export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a
   const headGroup = new THREE.Group();
   headGroup.position.y = 0.82;
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.168, 16, 14), skinMat);
-  head.castShadow = true;
+  head.castShadow = false;
   headGroup.add(head);
 
   if (hatColor !== null) {
     const cap = new THREE.Mesh(
       new THREE.CylinderGeometry(0.175, 0.175, 0.1, 14),
-      new THREE.MeshStandardMaterial({ color: hatColor, roughness: 0.45 })
+      getLambertMaterial(hatColor)
     );
     cap.position.y = 0.12;
     const brim = new THREE.Mesh(
       new THREE.BoxGeometry(0.24, 0.025, 0.14),
-      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4 })
+      getLambertMaterial(0x0f172a)
     );
     brim.position.set(0, 0.08, -0.15);
     headGroup.add(cap, brim);
   } else {
     const hair = new THREE.Mesh(
       new THREE.SphereGeometry(0.174, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
-      new THREE.MeshStandardMaterial({ color: role === 'player' ? 0x1c1917 : 0x3f2e21, roughness: 0.85 })
+      getLambertMaterial(role === 'player' ? 0x1c1917 : 0x3f2e21)
     );
     hair.position.y = 0.02;
     headGroup.add(hair);
@@ -858,7 +849,7 @@ export function createHumanoidRig({ shirtColor = 0x1e293b, pantsColor = 0x0f172a
     hip.position.set(sx * 0.11, 0.0, 0);
     const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.072, 0.45, 10), pantsMat);
     thigh.position.y = -0.22;
-    thigh.castShadow = true;
+    thigh.castShadow = false;
     hip.add(thigh);
 
     const knee = new THREE.Group();
@@ -1304,8 +1295,44 @@ export class VehicleManager {
     return v;
   }
 
+  _spawnTrafficOnEdge(type, edge, sFrac, overrideColor = null, opts = {}) {
+    if (!edge) return null;
+    const s = THREE.MathUtils.clamp(sFrac, 0.06, 0.92) * edge.length;
+    const laneBias = opts.laneBias || 0;
+    const pt = ROAD_GRAPH.sampleEdgeAt(edge, s, laneBias);
+    const v = this.spawnVehicle(type, pt.x, pt.z, pt.heading, true, overrideColor, null);
+    v.graphState = {
+      edge,
+      s,
+      laneBias,
+      preferredCity: opts.preferredCity || null,
+      isWantedAmbulance: Boolean(opts.isWantedAmbulance)
+    };
+    return v;
+  }
+
+  _assignVehicleToEdge(v, edge, sFrac = 0.25, laneBias = 0) {
+    if (!edge) return;
+    const s = THREE.MathUtils.clamp(sFrac, 0.04, 0.92) * edge.length;
+    const pt = ROAD_GRAPH.sampleEdgeAt(edge, s, laneBias);
+    v.x = pt.x;
+    v.z = pt.z;
+    v.y = getSurfaceHeight(pt.x, pt.z);
+    v.heading = pt.heading;
+    v.vx = 0; v.vz = 0; v.speed = edge.isViaduct ? 16 : 9;
+    v.graphState = {
+      edge,
+      s,
+      laneBias,
+      preferredCity: v.graphState?.preferredCity || null,
+      isWantedAmbulance: Boolean(v.graphState?.isWantedAmbulance)
+    };
+  }
+
   _spawnInitialFleet() {
-    // 1. Player-ready parked showcase fleet around Metropoli, Airport, Lido & Towns
+    this._recycleTimer = 0;
+
+    // 1. Player-ready parked showcase fleet around Metropoli, Airport, Lido, Valverde, Pietralta & Lingotto
     this.spawnVehicle('berlina', 8, 8, Math.PI, false, 0x2563eb);
     this.spawnVehicle('sportiva', -10, 12, 0, false, 0xdc2626);
     this.spawnVehicle('suv', 56, 8, Math.PI / 2, false, 0x1e293b);
@@ -1313,114 +1340,96 @@ export class VehicleManager {
     this.spawnVehicle('ambulanza', 48, -16, Math.PI, false);
     this.spawnVehicle('camion_rifiuti', 50, 74, 0, false);
 
-    // Island Scooters (#192) across Metropoli, Periferia Starter Home, Valverde, Lido & Pietralta
+    // Island Scooters across Metropoli, Periferia Starter Home, Valverde, Pietralta & Lingotto
     this.spawnVehicle('scooter', -216, 86, 0, false, 0xf59e0b);
     this.spawnVehicle('scooter', 14, -14, -Math.PI / 2, false, 0x0ea5e9);
     this.spawnVehicle('scooter', -18, -960, Math.PI, false, 0xe11d48);
     this.spawnVehicle('scooter', 918, -82, 0, false, 0x10b981);
+    this.spawnVehicle('scooter', -876, 286, 0, false, 0xfacc15);
 
-    // Coastal Speedboats (#100, #101, #102) at Lido Valverde Dock & Porto Marina
+    // Coastal Speedboats at Lido Valverde Dock & Porto Marina
     this.spawnVehicle('boat', LIDO_DOCK_POS.x - 10, LIDO_DOCK_POS.z - 6, 0, false, 0xf8fafc);
     this.spawnVehicle('boat', 368, 678, Math.PI, false, 0x38bdf8);
 
-    // 4 FLYABLE AIRCRAFT in & in front of the OPEN MAIN HANGAR (-215, 478) with >= 14m spacing (#209–#212)
+    // 4 FLYABLE AIRCRAFT in & in front of the OPEN MAIN HANGAR (-215, 478)
     this.spawnVehicle('touring_plane', -230, 480, Math.PI, false, 0xef4444);
     this.spawnVehicle('seaplane', -215, 480, Math.PI, false, 0xfacc15);
     this.spawnVehicle('jet', -199, 480, Math.PI, false);
     this.spawnVehicle('boeing', -145, 560, -Math.PI / 2, false, 0x0284c7);
 
-    // Flyable Executive Helicopter on Airport Apron Helipad (#191)
+    // Flyable Executive Helicopter on Airport Apron Helipad
     this.spawnVehicle('helicopter', 15, 520, 0, false, 0x0f172a);
-    // Parked airport shuttle SUV near Terminal
     this.spawnVehicle('suv', -74, 442, Math.PI, false, 0xf8fafc);
 
-    // Country town parked vehicles (Valverde & Pietralta)
+    // Country & Lingotto parked vehicles
     this.spawnVehicle('fuoristrada', -14, -860, 0, false, 0x9a3412);
     this.spawnVehicle('berlina', 922, 16, Math.PI / 2, false, 0x0f766e);
+    this.spawnVehicle('berlina', -844, 246, Math.PI / 2, false, 0x1d4ed8);
+    this.spawnVehicle('sportiva', -910, 264, -Math.PI / 2, false, 0xd97706);
 
-    // 2. Tactical Police Patrol Fleet (strict Italian RIGHT-HAND lane rule!)
-    this.spawnVehicle('polizia', -3.5, -90, Math.PI, true, null, { axis: 'z', dir: 1, ave: 0, lane: -3.5, min: -260, max: 260 });
-    this.spawnVehicle('polizia', -62.5, 110, 0, true, null, { axis: 'z', dir: -1, ave: -66, lane: -62.5, min: -260, max: 260 });
-    this.spawnVehicle('polizia', 120, 62.5, Math.PI / 2, true, null, { axis: 'x', dir: -1, ave: 66, lane: 62.5, min: -260, max: 260 });
-    this.spawnVehicle('polizia', -140, -62.5, -Math.PI / 2, true, null, { axis: 'x', dir: 1, ave: -66, lane: -62.5, min: -260, max: 260 });
+    // Partition unified ROAD_GRAPH edges by city & viaduct
+    const edgesByCity = {
+      Metropoli: ROAD_GRAPH.edges.filter((e) => e.city === 'Metropoli' && !e.isViaduct && !e.isScenic),
+      Valverde: ROAD_GRAPH.edges.filter((e) => e.city === 'Valverde' && !e.isViaduct && !e.isScenic),
+      Pietralta: ROAD_GRAPH.edges.filter((e) => e.city === 'Pietralta' && !e.isViaduct && !e.isScenic),
+      Lingotto: ROAD_GRAPH.edges.filter((e) => e.city === 'Lingotto' && !e.isViaduct && !e.isScenic),
+      Viaduct: ROAD_GRAPH.edges.filter((e) => e.isViaduct || e.isScenic)
+    };
+    const pickEdge = (arr, idx) => arr.length ? arr[idx % arr.length] : ROAD_GRAPH.edges[idx % ROAD_GRAPH.edges.length];
 
-    // Decorative 118 Ambulance that patrols when wantedStars >= 2 (#116)
-    this.wantedAmbulance = this.spawnVehicle('ambulanza', 62.5, -140, Math.PI, true, null, {
-      axis: 'z', dir: 1, ave: 66, lane: 62.5, min: -250, max: 250, isWantedAmbulance: true
-    });
-
-    // 3. HIGHWAY & VIADUCT TRAFFIC (2+2 lane right-hand lanes ±5.2m)
-    const hwyColors = [0x1d4ed8, 0xdc2626, 0xf8fafc, 0x0f172a, 0xd97706, 0x059669, 0x64748b, 0x7c3aed];
-    const hwyTypes = ['berlina', 'suv', 'sportiva', 'fuoristrada', 'camion_rifiuti', 'berlina'];
-
+    // 2. Tactical Police Patrol Fleet on unified ROAD_GRAPH (Metropoli + Lingotto)
     for (let i = 0; i < 4; i++) {
-      this.spawnVehicle(hwyTypes[i % hwyTypes.length], 370 + i * 118, 6.2, -Math.PI / 2, true, hwyColors[i], {
-        axis: 'x', dir: 1, ave: 0, lane: 6.2, min: 300, max: 885, isHighway: true
-      });
-      this.spawnVehicle(hwyTypes[(i + 2) % hwyTypes.length], 820 - i * 118, -6.2, Math.PI / 2, true, hwyColors[(i + 4) % hwyColors.length], {
-        axis: 'x', dir: -1, ave: 0, lane: -6.2, min: 300, max: 885, isHighway: true
-      });
-    }
-    for (let i = 0; i < 4; i++) {
-      this.spawnVehicle(hwyTypes[(i + 1) % hwyTypes.length], 6.2, -370 - i * 108, 0, true, hwyColors[(i + 2) % hwyColors.length], {
-        axis: 'z', dir: -1, ave: 0, lane: 6.2, min: -835, max: -300, isHighway: true
-      });
-      this.spawnVehicle(hwyTypes[(i + 3) % hwyTypes.length], -6.2, -770 + i * 108, Math.PI, true, hwyColors[(i + 5) % hwyColors.length], {
-        axis: 'z', dir: 1, ave: 0, lane: -6.2, min: -835, max: -300, isHighway: true
-      });
-    }
-    this.spawnVehicle('berlina', -69.5, 340, Math.PI, true, 0xf59e0b, { axis: 'z', dir: 1, ave: -66, lane: -69.5, min: 205, max: 438, isHighway: true });
-    this.spawnVehicle('suv', -62.5, 410, 0, true, 0x0ea5e9, { axis: 'z', dir: -1, ave: -66, lane: -62.5, min: 205, max: 438, isHighway: true });
-
-    // 4. DEDICATED VALVERDE & PIETRALTA LOCAL TRAFFIC (>= 8 active vehicles per town #218)
-    const valvRoutes = [
-      { type: 'berlina', x: -3.5, z: -840, h: Math.PI, axis: 'z', dir: 1, ave: 0, lane: -3.5, min: -960, max: -800, col: 0x0ea5e9 },
-      { type: 'suv', x: 3.5, z: -930, h: 0, axis: 'z', dir: -1, ave: 0, lane: 3.5, min: -960, max: -800, col: 0xf59e0b },
-      { type: 'berlina', x: -69.5, z: -860, h: Math.PI, axis: 'z', dir: 1, ave: -66, lane: -69.5, min: -950, max: -810, col: 0x10b981 },
-      { type: 'fuoristrada', x: 69.5, z: -910, h: 0, axis: 'z', dir: -1, ave: 66, lane: 69.5, min: -950, max: -810, col: 0x9a3412 },
-      { type: 'berlina', x: -50, z: -876.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: -880, lane: -876.5, min: -95, max: 95, col: 0xe11d48 },
-      { type: 'suv', x: 55, z: -883.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: -880, lane: -883.5, min: -95, max: 95, col: 0x3b82f6 },
-      { type: 'scooter', x: -40, z: -942.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: -946, lane: -942.5, min: -95, max: 95, col: 0xfacc15 },
-      { type: 'berlina', x: 45, z: -817.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: -814, lane: -817.5, min: -95, max: 95, col: 0x64748b }
-    ];
-    for (const r of valvRoutes) {
-      this.spawnVehicle(r.type, r.x, r.z, r.h, true, r.col, { ...r, isTown: 'Valverde', isHighway: false });
-    }
-    const pietRoutes = [
-      { type: 'berlina', x: 936.5, z: -55, h: Math.PI, axis: 'z', dir: 1, ave: 940, lane: 936.5, min: -95, max: 95, col: 0xd97706 },
-      { type: 'suv', x: 943.5, z: 55, h: 0, axis: 'z', dir: -1, ave: 940, lane: 943.5, min: -95, max: 95, col: 0x0f766e },
-      { type: 'fuoristrada', x: 870.5, z: -45, h: Math.PI, axis: 'z', dir: 1, ave: 874, lane: 870.5, min: -95, max: 95, col: 0x3f6212 },
-      { type: 'berlina', x: 1009.5, z: 45, h: 0, axis: 'z', dir: -1, ave: 1006, lane: 1009.5, min: -95, max: 95, col: 0x2563eb },
-      { type: 'berlina', x: 885, z: 3.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: 0, lane: 3.5, min: 850, max: 1030, col: 0xf43f5e },
-      { type: 'suv', x: 990, z: -3.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: 0, lane: -3.5, min: 850, max: 1030, col: 0x475569 },
-      { type: 'scooter', x: 895, z: 69.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: 66, lane: 69.5, min: 850, max: 1030, col: 0x22c55e },
-      { type: 'berlina', x: 985, z: -69.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: -66, lane: -69.5, min: 850, max: 1030, col: 0x7c3aed }
-    ];
-    for (const r of pietRoutes) {
-      this.spawnVehicle(r.type, r.x, r.z, r.h, true, r.col, { ...r, isTown: 'Pietralta', isHighway: false });
+      const pool = i === 3 ? edgesByCity.Lingotto : edgesByCity.Metropoli;
+      this._spawnTrafficOnEdge('polizia', pickEdge(pool, i * 5 + 1), 0.25 + (i % 3) * 0.2, null);
     }
 
-    // 5. URBAN METROPOLI TRAFFIC (100% Right-Hand Lane Rule + Circular Recycling)
-    const urbanRoutes = [
-      { type: 'berlina', x: -3.5, z: -180, h: Math.PI, axis: 'z', dir: 1, ave: 0, lane: -3.5, col: 0x0ea5e9 },
-      { type: 'suv', x: 3.5, z: 165, h: 0, axis: 'z', dir: -1, ave: 0, lane: 3.5, col: 0x475569 },
-      { type: 'sportiva', x: 62.5, z: -220, h: Math.PI, axis: 'z', dir: 1, ave: 66, lane: 62.5, col: 0xe11d48 },
-      { type: 'berlina', x: 69.5, z: 200, h: 0, axis: 'z', dir: -1, ave: 66, lane: 69.5, col: 0xf59e0b },
-      { type: 'fuoristrada', x: -69.5, z: -150, h: Math.PI, axis: 'z', dir: 1, ave: -66, lane: -69.5, col: 0x16a34a },
-      { type: 'berlina', x: -128.5, z: 180, h: 0, axis: 'z', dir: -1, ave: -132, lane: -128.5, col: 0x9333ea },
-      { type: 'suv', x: 128.5, z: -90, h: Math.PI, axis: 'z', dir: 1, ave: 132, lane: 128.5, col: 0xf8fafc },
-      { type: 'berlina', x: 190, z: -3.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: 0, lane: -3.5, col: 0x2563eb },
-      { type: 'sportiva', x: -190, z: 3.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: 0, lane: 3.5, col: 0xd97706 },
-      { type: 'suv', x: 220, z: -69.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: -66, lane: -69.5, col: 0x0f172a },
-      { type: 'berlina', x: -210, z: 69.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: 66, lane: 69.5, col: 0x10b981 },
-      { type: 'camion_rifiuti', x: 150, z: 128.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: 132, lane: 128.5, col: 0x65a30d },
-      { type: 'berlina', x: -160, z: -128.5, h: -Math.PI / 2, axis: 'x', dir: 1, ave: -132, lane: -128.5, col: 0xf43f5e },
-      { type: 'suv', x: 100, z: 194.5, h: Math.PI / 2, axis: 'x', dir: -1, ave: 198, lane: 194.5, col: 0x3b82f6 }
+    // Decorative 118 Ambulance that patrols on ROAD_GRAPH when wantedStars >= 2
+    this.wantedAmbulance = this._spawnTrafficOnEdge(
+      'ambulanza',
+      pickEdge(edgesByCity.Metropoli, 9),
+      0.45,
+      null,
+      { isWantedAmbulance: true }
+    );
+
+    // 3. UNIFIED ROAD_GRAPH CIVILIAN TRAFFIC POOL across ALL 4 CITIES & ALL 4 SPLINE VIADUCTS
+    const palette = [0x1d4ed8, 0xdc2626, 0xf8fafc, 0x0f172a, 0xd97706, 0x059669, 0x64748b, 0x7c3aed, 0x0ea5e9, 0xe11d48];
+    const carTypes = ['berlina', 'suv', 'sportiva', 'fuoristrada', 'berlina', 'scooter', 'camion_rifiuti', 'suv'];
+
+    // 8 viaduct/scenic cruisers seamlessly entering all 4 cities without U-turns
+    for (let i = 0; i < 8; i++) {
+      const edge = pickEdge(edgesByCity.Viaduct, i * 2);
+      this._spawnTrafficOnEdge(
+        carTypes[i % carTypes.length],
+        edge,
+        0.15 + ((i * 0.17) % 0.72),
+        palette[i % palette.length],
+        { laneBias: (i % 2 === 0 ? 0 : 1.8) }
+      );
+    }
+
+    // Guaranteed >= 8 active vehicles in Valverde, Pietralta, Lingotto + 10 in Metropoli
+    const citySpawnPlan = [
+      { city: 'Metropoli', count: 10 },
+      { city: 'Valverde', count: 8 },
+      { city: 'Pietralta', count: 8 },
+      { city: 'Lingotto', count: 8 }
     ];
-    for (const r of urbanRoutes) {
-      this.spawnVehicle(r.type, r.x, r.z, r.h, true, r.col, {
-        axis: r.axis, dir: r.dir, ave: r.ave, lane: r.lane, min: -264, max: 264, isHighway: false
-      });
+    let cIdx = 0;
+    for (const plan of citySpawnPlan) {
+      const pool = edgesByCity[plan.city];
+      for (let i = 0; i < plan.count; i++) {
+        const edge = pickEdge(pool, Math.floor((i * pool.length) / plan.count));
+        const t = plan.city === 'Metropoli' && i === 9 ? 'camion_rifiuti' : carTypes[(cIdx + i) % carTypes.length];
+        this._spawnTrafficOnEdge(
+          t,
+          edge,
+          0.18 + ((i * 0.23) % 0.65),
+          palette[(cIdx + i) % palette.length],
+          { preferredCity: plan.city }
+        );
+      }
+      cIdx += plan.count;
     }
   }
 
@@ -1921,8 +1930,8 @@ export class VehicleManager {
     const fx = -Math.sin(v.heading), fz = -Math.cos(v.heading);
     v.vx = fx * v.speed;
     v.vz = fz * v.speed;
-    v.x = THREE.MathUtils.clamp(v.x + v.vx * dt, -1380, 1380);
-    v.z = THREE.MathUtils.clamp(v.z + v.vz * dt, -1320, 1320);
+    v.x = THREE.MathUtils.clamp(v.x + v.vx * dt, -1480, 1480);
+    v.z = THREE.MathUtils.clamp(v.z + v.vz * dt, -1380, 1380);
     v.y = THREE.MathUtils.clamp(v.y + v.vy * dt, Math.max(SEA_LEVEL + 0.4, groundY), 230);
 
     if (v.y <= groundY + 0.14 && descendIn > 0) {
@@ -2114,8 +2123,8 @@ export class VehicleManager {
     const cosP = v.airborne ? Math.cos(v.flightPitch) : 1;
     v.vx = fx * v.speed * cosP;
     v.vz = fz * v.speed * cosP;
-    v.x = THREE.MathUtils.clamp(v.x + v.vx * dt, -1380, 1380);
-    v.z = THREE.MathUtils.clamp(v.z + v.vz * dt, -1320, 1320);
+    v.x = THREE.MathUtils.clamp(v.x + v.vx * dt, -1480, 1480);
+    v.z = THREE.MathUtils.clamp(v.z + v.vz * dt, -1380, 1380);
 
     // Check 3-zone AABB collisions against ALL city skyscrapers & airport buildings!
     this._resolveJetBuildingCollision(v, dt);
@@ -2282,10 +2291,18 @@ export class VehicleManager {
       return;
     }
 
-    const r = v.route;
-    const isHighway = Boolean(r && r.isHighway);
+    // Ensure every AI car is attached to the unified ROAD_GRAPH (legacy axial ping-pong completely removed!)
+    if (!v.graphState || !v.graphState.edge) {
+      const candidates = ROAD_GRAPH.findEdgesInRing(v.x, v.z, 0, 220);
+      const edge = candidates.length ? candidates[0] : ROAD_GRAPH.edges[0];
+      this._assignVehicleToEdge(v, edge, 0.25, 0);
+    }
 
-    // Check 3D Traffic Lights (in city) + cars, parked jet & crosswalk pedestrians ahead!
+    const gs = v.graphState;
+    const edge = gs.edge;
+    const isHighway = Boolean(edge.isViaduct || edge.isScenic);
+
+    // Check 3D Traffic Lights (urban intersections across all 4 cities) + cars & crosswalk pedestrians ahead
     const redLight = !isHighway && this.world.trafficLights && this.world.trafficLights.shouldVehicleStop(v.x, v.z, v.heading);
     const obstacle = this._hasTrafficObstacleAhead(v, footPlayerPos, npcs);
 
@@ -2296,74 +2313,30 @@ export class VehicleManager {
         v.hornCd = 5.0 + Math.random() * 4;
         this.sound?.playHorn();
       }
-    } else if (r) {
-      const targetSpd = isHighway ? 26.5 : 13.0;
+    } else {
+      const targetSpd = edge.isViaduct ? 25.5 : (edge.isScenic ? 19.5 : 13.0);
       v.speed += (targetSpd - v.speed) * Math.min(1, dt * 2.6);
-      const step = v.speed * dt;
-      const laneOff = isHighway ? 5.2 : 3.5;
+      gs.s += v.speed * dt;
 
-      if (r.axis === 'x') {
-        const targetH = r.dir > 0 ? -Math.PI / 2 : Math.PI / 2;
-        let dh = targetH - v.heading;
-        while (dh > Math.PI) dh -= Math.PI * 2;
-        while (dh < -Math.PI) dh += Math.PI * 2;
-        v.heading += dh * Math.min(1, dt * 4.5);
-        v.x += r.dir * step;
-        v.z += (r.lane - v.z) * Math.min(1, dt * 3.0);
-
-        // Continuous non-disappearing road transitions at end of avenue/viaduct!
-        if ((r.dir > 0 && v.x > r.max) || (r.dir < 0 && v.x < r.min)) {
-          const pDist = playerPosRef ? Math.hypot(v.x - playerPosRef.x, v.z - playerPosRef.z) : 999;
-          if (!isHighway) {
-            // Smooth 90° turn onto perpendicular urban avenue or clean return U-turn into right-hand lane
-            const edgeAve = r.dir > 0 ? 198 : -198;
-            const turnDir = v.z > 0 ? -1 : 1; // turn toward city center
-            r.axis = 'z';
-            r.dir = turnDir;
-            r.ave = edgeAve;
-            r.lane = edgeAve + (turnDir > 0 ? -3.5 : 3.5);
-          } else {
-            // Highway terminal: recycle out of sight (>220m & clear) OR smoothly loop onto opposite return lane!
-            const respawnX = r.dir > 0 ? r.min : r.max;
-            if (pDist > 220 && this._isSpawnPointClear(respawnX, r.lane, v, playerPosRef)) {
-              v.x = respawnX;
-            } else {
-              r.dir = -r.dir;
-              r.lane = (r.ave || 0) + (r.dir > 0 ? laneOff : -laneOff);
-              v.speed *= 0.45;
-            }
-          }
-        }
-      } else {
-        const targetH = r.dir > 0 ? Math.PI : 0;
-        let dh = targetH - v.heading;
-        while (dh > Math.PI) dh -= Math.PI * 2;
-        while (dh < -Math.PI) dh += Math.PI * 2;
-        v.heading += dh * Math.min(1, dt * 4.5);
-        v.z += r.dir * step;
-        v.x += (r.lane - v.x) * Math.min(1, dt * 3.0);
-
-        if ((r.dir > 0 && v.z > r.max) || (r.dir < 0 && v.z < r.min)) {
-          const pDist = playerPosRef ? Math.hypot(v.x - playerPosRef.x, v.z - playerPosRef.z) : 999;
-          if (!isHighway) {
-            const edgeAve = r.dir > 0 ? 198 : -198;
-            const turnDir = v.x > 0 ? -1 : 1;
-            r.axis = 'x';
-            r.dir = turnDir;
-            r.ave = edgeAve;
-            r.lane = edgeAve + (turnDir > 0 ? 3.5 : -3.5);
-          } else {
-            const respawnZ = r.dir > 0 ? r.min : r.max;
-            if (pDist > 220 && this._isSpawnPointClear(r.lane, respawnZ, v, playerPosRef)) {
-              v.z = respawnZ;
-            } else {
-              r.dir = -r.dir;
-              r.lane = (r.ave || 0) + (r.dir > 0 ? -laneOff : laneOff);
-              v.speed *= 0.45;
-            }
-          }
-        }
+      // Seamless transition across intersections & viaduct-to-city connectors (zero U-turns!)
+      let safetyHops = 0;
+      while (gs.s >= gs.edge.length && safetyHops < 3) {
+        const overflow = gs.s - gs.edge.length;
+        const nextEdge = ROAD_GRAPH.pickNextEdge(gs.edge, gs.preferredCity);
+        gs.edge = nextEdge;
+        gs.s = Math.min(overflow, Math.max(0.5, nextEdge.length * 0.45));
+        safetyHops++;
       }
+
+      const pt = ROAD_GRAPH.sampleEdgeAt(gs.edge, gs.s, gs.laneBias || 0);
+      let dh = pt.heading - v.heading;
+      while (dh > Math.PI) dh -= Math.PI * 2;
+      while (dh < -Math.PI) dh += Math.PI * 2;
+      v.heading += dh * Math.min(1, dt * 5.8);
+
+      const trackAlpha = Math.min(1, dt * 7.5);
+      v.x += (pt.x - v.x) * trackAlpha;
+      v.z += (pt.z - v.z) * trackAlpha;
     }
 
     v.vx = -Math.sin(v.heading) * v.speed;
@@ -2373,22 +2346,90 @@ export class VehicleManager {
     }
   }
 
+  _runCircularTrafficSpawner(playerPos, playerHeading, playerVehicle) {
+    if (!playerPos) return;
+    const fwdX = -Math.sin(playerHeading || 0);
+    const fwdZ = -Math.cos(playerHeading || 0);
+
+    // Determine which of the 4 cities the player is currently inside/approaching
+    let activeCity = null;
+    for (const c of Object.values(CITY_DEFS)) {
+      if (Math.hypot(playerPos.x - c.centerX, playerPos.z - c.centerZ) < 230) {
+        activeCity = c.name;
+        break;
+      }
+    }
+
+    const ringEdges = ROAD_GRAPH.findEdgesInRing(playerPos.x, playerPos.z, 60, 140);
+    if (!ringEdges.length) return;
+    const cityEdges = activeCity ? ringEdges.filter((e) => e.city === activeCity) : [];
+    const pickPool = cityEdges.length >= 3 ? cityEdges : ringEdges;
+
+    // Count active civilian vehicles within 165u of player
+    let nearCount = 0;
+    const recyclable = [];
+    for (const v of this.vehicles) {
+      if (!v.ai || v.type === 'polizia' || v === playerVehicle || v.graphState?.isWantedAmbulance) continue;
+      const dx = v.x - playerPos.x;
+      const dz = v.z - playerPos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= 165) {
+        nearCount++;
+      } else if (dist > 185) {
+        const dot = (dx * fwdX + dz * fwdZ) / (dist || 1);
+        // Recycle outside view cone (or very far > 240u)
+        if (dot < 0.25 || dist > 240) {
+          recyclable.push({ v, dist });
+        }
+      }
+    }
+
+    const minNear = activeCity ? 10 : 8;
+    if (nearCount >= minNear || recyclable.length === 0) return;
+    recyclable.sort((a, b) => b.dist - a.dist);
+
+    let spawned = 0;
+    for (let i = 0; i < recyclable.length && (nearCount + spawned) < minNear && spawned < 3; i++) {
+      const candidate = recyclable[i].v;
+      const edge = pickPool[Math.floor(Math.random() * pickPool.length)];
+      const sFrac = 0.2 + Math.random() * 0.55;
+      const pt = ROAD_GRAPH.sampleEdgeAt(edge, edge.length * sFrac, 0);
+      const dToPlayer = Math.hypot(pt.x - playerPos.x, pt.z - playerPos.z);
+      if (dToPlayer >= 55 && dToPlayer <= 155 && this._isSpawnPointClear(pt.x, pt.z, candidate, playerPos)) {
+        candidate.graphState.preferredCity = activeCity || candidate.graphState.preferredCity;
+        this._assignVehicleToEdge(candidate, edge, sFrac, 0);
+        candidate.lodActive = true;
+        candidate.root.visible = true;
+        spawned++;
+      }
+    }
+  }
+
   update(dt, playerVehicle, input, playerPos, wantedLevel, isNight, weatherState = 'SERENO', wetness = 0, npcs = null) {
     const time = performance.now() * 0.008;
     this.lastImpactIntensity = 0;
 
-    // Headlight lenses & beams ONLY at night, fog, or thunderstorm — crystal-clear daytime visibility!
+    // Headlight lenses & beams ONLY during evening/night (18:30-06:30) or dark weather (NEBBIA / TEMPORALE)
     const needHeadlights = isNight || weatherState === 'NEBBIA' || weatherState === 'TEMPORALE';
     _headlightMat.emissiveIntensity = needHeadlights ? 1.35 : 0.05;
 
     const timeSec = performance.now() * 0.001;
-    // Dynamic Traffic Density LOD + Circular Spawner Guarantee for Valverde & Pietralta (#183, #218)
+    // Circular Pool Spawner tick (every 0.35s) — guarantees >= 8 active vehicles in Metropoli, Valverde, Pietralta & Lingotto!
+    this._recycleTimer = (this._recycleTimer || 0) + dt;
+    if (this._recycleTimer >= 0.35) {
+      this._recycleTimer = 0;
+      const pHeading = playerVehicle ? playerVehicle.heading : 0;
+      this._runCircularTrafficSpawner(playerPos, pHeading, playerVehicle);
+    }
+
+    // Dynamic Traffic Density LOD across all 4 cities
     const aiCivilian = [];
-    const nearValverde = playerPos && Math.hypot(playerPos.x, playerPos.z + 880) < 185;
-    const nearPietralta = playerPos && Math.hypot(playerPos.x - 940, playerPos.z) < 185;
+    const nearValverde = playerPos && Math.hypot(playerPos.x - CITY_DEFS.Valverde.centerX, playerPos.z - CITY_DEFS.Valverde.centerZ) < 210;
+    const nearPietralta = playerPos && Math.hypot(playerPos.x - CITY_DEFS.Pietralta.centerX, playerPos.z - CITY_DEFS.Pietralta.centerZ) < 210;
+    const nearLingotto = playerPos && Math.hypot(playerPos.x - CITY_DEFS.Lingotto.centerX, playerPos.z - CITY_DEFS.Lingotto.centerZ) < 230;
 
     for (const v of this.vehicles) {
-      if (v.route && v.route.isWantedAmbulance) {
+      if (v.graphState && v.graphState.isWantedAmbulance) {
         const showAmb = wantedLevel >= 2;
         v.lodActive = showAmb;
         v.root.visible = showAmb;
@@ -2397,10 +2438,11 @@ export class VehicleManager {
       }
       if (v.ai && v.type !== 'polizia' && v !== playerVehicle) {
         const dSq = playerPos ? ((v.x - playerPos.x) ** 2 + (v.z - playerPos.z) ** 2) : 0;
-        // Prioritize Valverde & Pietralta local town cars whenever player approaches those towns (#218)
         let score = dSq;
-        if (nearValverde && v.route?.isTown === 'Valverde') score *= 0.05;
-        if (nearPietralta && v.route?.isTown === 'Pietralta') score *= 0.05;
+        const pCity = v.graphState?.preferredCity || v.graphState?.edge?.city;
+        if (nearValverde && pCity === 'Valverde') score *= 0.05;
+        if (nearPietralta && pCity === 'Pietralta') score *= 0.05;
+        if (nearLingotto && pCity === 'Lingotto') score *= 0.05;
         aiCivilian.push({ v, dSq: score });
       } else {
         v.lodActive = v.state !== 'crashing';
@@ -2408,7 +2450,7 @@ export class VehicleManager {
       }
     }
     aiCivilian.sort((a, b) => a.dSq - b.dSq);
-    const activeBudget = Math.max(this.maxTraffic, (nearValverde || nearPietralta) ? 12 : this.maxTraffic);
+    const activeBudget = Math.max(this.maxTraffic, (nearValverde || nearPietralta || nearLingotto) ? 14 : this.maxTraffic);
     for (let i = 0; i < aiCivilian.length; i++) {
       const active = i < activeBudget;
       aiCivilian[i].v.lodActive = active;
@@ -2631,9 +2673,12 @@ export class VehicleManager {
         }
       }
 
-      // Crisp brake-light intensification ONLY when actively braking while moving (#39)
+      // Crisp brake-light intensification ONLY when actively braking while moving, and white reverse lights ONLY in gear 'R'
       const activeBrakeLight = v.braking && Math.abs(v.speed) > 1.0;
       v.taillightMat.emissiveIntensity = activeBrakeLight ? 1.45 : (needHeadlights ? 0.45 : 0.06);
+      if (v.reverseMat) {
+        v.reverseMat.emissiveIntensity = v.gear === 'R' ? 1.45 : 0.02;
+      }
     }
 
     this._resolveVehicleToVehicleCollisions(playerVehicle);
@@ -2728,6 +2773,14 @@ export class VehicleManager {
       v.bodyGroup.position.y = v.suspOffset;
       v.bodyGroup.rotation.x = v.pitch;
       v.bodyGroup.rotation.z = v.roll;
+
+      // Ground-anchored contact shadow at exact getSurfaceHeight(x, z) + 0.03 (never floats during jumps!)
+      if (v.contactShadow) {
+        const dropOffset = (yCenter + 0.03) - v.y;
+        v.contactShadow.position.y = Math.min(0.03, dropOffset);
+        const airGap = Math.max(0, v.y - yCenter);
+        v.contactShadow.scale.setScalar(THREE.MathUtils.clamp(1.0 - airGap * 0.12, 0.45, 1.0));
+      }
 
       const wheelSpinDelta = (v.speed * dt) / 0.43;
       for (const w of v.wheels) w.rotation.x -= wheelSpinDelta;

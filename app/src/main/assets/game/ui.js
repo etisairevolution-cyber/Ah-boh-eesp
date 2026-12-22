@@ -1,5 +1,7 @@
 import { WEATHER_META, getWeatherDisplayIcon } from './weather.js';
 import { sampleIslandCoastPolygon } from './world_flora.js';
+import { CITY_DEFS, VIADUCT_SPLINES, CURVED_ROADS } from './road_network.js';
+import { CITY_DEFS, VIADUCT_SPLINES, CURVED_ROADS } from './road_network.js';
 
 // Throttled 10Hz HUD + 15Hz Rounded-Clip Minimap (#206, #213),
 // FIFO 2-item Toast Stack (#160, #205), Directional Damage Vignette (#161),
@@ -526,6 +528,7 @@ export class UiController {
             s.ammo[id] = (s.ammo[id] || 0) + 32;
             this.game.sound.playCashRegister();
             this.showToast(`Acquistata: ${WEAPON_META[id]?.name || id} (${res.via})!`);
+            this.game.story?.notifyEvent('gunshop_purchase');
             this.game.syncCloudNow();
             this.openGunShopModal();
           } else this.showToast('Fondi insufficienti.');
@@ -554,6 +557,7 @@ export class UiController {
           s.armor = 100;
           this.game.sound.playCashRegister();
           this.showToast(`Giubbotto al 100% (${res.via})!`);
+          this.game.story?.notifyEvent('gunshop_purchase');
           this.game.syncCloudNow();
           this.openGunShopModal();
         } else this.showToast('Fondi insufficienti.');
@@ -844,25 +848,54 @@ export class UiController {
     ctx.fillStyle = '#475569';
     ctx.fillRect((-260 - px) * scale, (580 - pz) * scale, 440 * scale, 38 * scale);
 
+    // All 4 Cities urban grids (Metropoli, Valverde, Pietralta, Lingotto)
     ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 2.5;
-    for (let i = -5; i <= 5; i++) {
-      const p = i * 66;
+    ctx.lineWidth = 2.2;
+    for (const c of Object.values(CITY_DEFS)) {
+      const minX = c.avesX[0], maxX = c.avesX[c.avesX.length - 1];
+      const minZ = c.avesZ[0], maxZ = c.avesZ[c.avesZ.length - 1];
+      for (const ax of c.avesX) {
+        ctx.beginPath();
+        ctx.moveTo((ax - px) * scale, (minZ - pz) * scale);
+        ctx.lineTo((ax - px) * scale, (maxZ - pz) * scale);
+        ctx.stroke();
+      }
+      for (const az of c.avesZ) {
+        ctx.beginPath();
+        ctx.moveTo((minX - px) * scale, (az - pz) * scale);
+        ctx.lineTo((maxX - px) * scale, (az - pz) * scale);
+        ctx.stroke();
+      }
+    }
+
+    // Curved scenic roads (Strada Panoramica, Costiera Est, Anello Lingotto)
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 2.0;
+    for (const cr of CURVED_ROADS) {
+      if (!cr.samples || cr.samples.length < 2) continue;
       ctx.beginPath();
-      ctx.moveTo((p - px) * scale, (-335 - pz) * scale);
-      ctx.lineTo((p - px) * scale, (335 - pz) * scale);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo((-335 - px) * scale, (p - pz) * scale);
-      ctx.lineTo((335 - px) * scale, (p - pz) * scale);
+      for (let i = 0; i < cr.samples.length; i += 2) {
+        const pt = cr.samples[i];
+        const mx = (pt.x - px) * scale, mz = (pt.z - pz) * scale;
+        if (i === 0) ctx.moveTo(mx, mz); else ctx.lineTo(mx, mz);
+      }
       ctx.stroke();
     }
 
+    // All 4 Spline Viaducts (A4 Pietralta, A1 Valverde, A4 Sud Lingotto, Anello Aeroporto)
     ctx.strokeStyle = '#f59e0b';
-    ctx.lineWidth = 3.6;
-    ctx.beginPath(); ctx.moveTo((0 - px) * scale, (-335 - pz) * scale); ctx.lineTo((0 - px) * scale, (-880 - pz) * scale); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo((335 - px) * scale, (0 - pz) * scale); ctx.lineTo((940 - px) * scale, (0 - pz) * scale); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo((-66 - px) * scale, (335 - pz) * scale); ctx.lineTo((-66 - px) * scale, (545 - pz) * scale); ctx.stroke();
+    ctx.lineWidth = 3.4;
+    for (const vsp of VIADUCT_SPLINES) {
+      if (!vsp.samples || vsp.samples.length < 2) continue;
+      ctx.beginPath();
+      for (let i = 0; i < vsp.samples.length; i += 2) {
+        const pt = vsp.samples[i];
+        const mx = (pt.x - px) * scale, mz = (pt.z - pz) * scale;
+        if (i === 0) ctx.moveTo(mx, mz); else ctx.lineTo(mx, mz);
+      }
+      ctx.stroke();
+    }
+    ctx.beginPath(); ctx.moveTo((-66 - px) * scale, (330 - pz) * scale); ctx.lineTo((-66 - px) * scale, (545 - pz) * scale); ctx.stroke();
 
     for (const b of this.game.world.buildings) {
       const rx = (b.entryX - px) * scale;

@@ -69,7 +69,10 @@ export class WeatherCalendarSystem {
     this.lightningCooldown = 6;
     this.isNight = false;
     this.isDark = false;
+    this.isEveningOrNight = false;
     this.dayFactor = 1.0;
+    this.nightFactor = 0.0;
+    this.rainIntensity = 0.0;
     this.viewDistanceCap = 450;
 
     this.roadMaterials = [];
@@ -174,7 +177,8 @@ export class WeatherCalendarSystem {
     this.scene.add(this.skyDome);
 
     this.sunLight = new THREE.DirectionalLight(0xfff4df, 2.05);
-    this.sunLight.castShadow = true;
+    // Performance default: shadowMap disabled on Low/Medium (enabled only on High preset with 1024 shadowMap)
+    this.sunLight.castShadow = false;
     this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 380;
@@ -461,11 +465,14 @@ export class WeatherCalendarSystem {
 
     const dayFactor = THREE.MathUtils.clamp((sunY + 0.14) / 0.46, 0, 1);
     this.dayFactor = dayFactor;
+    this.nightFactor = THREE.MathUtils.clamp((1.0 - dayFactor) * 1.15, 0, 1);
+    this.rainIntensity = blendedRain;
     const sunsetPeak = Math.exp(-Math.pow((h - 19.25) / 0.85, 2));
     const dawnPeak = Math.exp(-Math.pow((h - 6.0) / 0.75, 2));
     const twilightFactor = Math.max(sunsetPeak, dawnPeak, Math.exp(-Math.pow(sunY / 0.16, 2)) * 0.7);
     this.isNight = h >= 20.0 || h < 6.0;
-    this.isDark = h >= 19.2 || h < 6.3;
+    this.isEveningOrNight = h >= 18.5 || h < 6.5;
+    this.isDark = this.isEveningOrNight;
 
     this._topCol.setRGB(
       THREE.MathUtils.lerp(0.015, 0.11, dayFactor) * blendedSunMult + twilightFactor * 0.04,
@@ -588,6 +595,6 @@ export class WeatherCalendarSystem {
       this.rainLines.geometry.attributes.position.needsUpdate = true;
     }
 
-    return { parts, meta, isNight: this.isNight, isDark: this.isDark };
+    return { parts, meta, isNight: this.isNight, isDark: this.isDark, isEveningOrNight: this.isEveningOrNight };
   }
 }
