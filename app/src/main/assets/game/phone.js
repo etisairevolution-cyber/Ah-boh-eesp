@@ -18,6 +18,7 @@ export class SmartphoneController {
     this.isOpen = false;
     this.activeTab = 'gps';
     this.gpsFilter = 'Tutti';
+    this.selectedStoryChapter = null;
     this._liveTimer = 0;
 
     this.overlay = document.getElementById('phone-overlay');
@@ -109,84 +110,103 @@ export class SmartphoneController {
     const st = story?.st || this.game.state.story || {};
     const pct = story ? story.getProgressPercent() : 0;
     const curM = story ? story.getCurrentMission() : null;
-    const curStep = story ? story.getCurrentStep() : null;
     const completed = st.completedMissions || [];
     const met = st.metCharacters || [];
+    const activeChapter = curM ? curM.chapter : (st.currentChapter || 6);
+    if (this.selectedStoryChapter == null) {
+      this.selectedStoryChapter = activeChapter;
+    }
+    const selCh = STORY_CHAPTERS.find(c => c.id === this.selectedStoryChapter) || STORY_CHAPTERS[0];
 
-    const factionBadge = st.storyChoice === 'legal'
-      ? '<span class="pill cyan">Fazione: Polizia (Legale)</span>'
-      : st.storyChoice === 'criminal'
-        ? '<span class="pill red">Fazione: Don Valli (Criminale)</span>'
-        : '<span class="pill">Fazione: Indeciso (Bivio al Cap. 3)</span>';
+    const endingBadge = st.endingUnlocked === 'king_of_vault'
+      ? '<span class="pill green">👑 Finale Completato: Leggenda di Faro e Metropoli</span>'
+      : '<span class="pill red">Banda di Faro • Ricerca Compagni (2026)</span>';
 
-    const endingBadge = st.endingUnlocked === 'hero_of_island'
-      ? '<span class="pill green">🏆 Finale A: Eroe dell\'Isola</span>'
-      : st.endingUnlocked === 'king_of_vault'
-        ? '<span class="pill">👑 Finale B: Re del Caveau</span>'
-        : '';
+    const prologueBadge = st.prologueCompleted
+      ? '<span class="pill cyan">❄ Prologo Faro 2016: Completato</span>'
+      : '<span class="pill">❄ Prologo Faro 2016: Disponibile</span>';
 
     this.bodyEl.innerHTML = `
-      <div class="ui-card" style="border-color:rgba(245,158,11,0.55)">
+      <div class="ui-card" style="border-color:rgba(245,158,11,0.6)">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
-          <h4>⭐ Campagna "L'Isola d'Oro"</h4>
+          <h4>⭐ Campagna Criminale "La Banda di Faro"</h4>
           <span class="mono" style="font-size:13px;font-weight:800;color:#f59e0b">${pct}% (${completed.length}/${STORY_MISSIONS.length})</span>
         </div>
         <div style="width:100%;height:8px;border-radius:99px;background:rgba(255,255,255,0.12);overflow:hidden;margin:4px 0">
-          <div style="width:${pct}%;height:100%;background:linear-gradient(90deg,#f59e0b,#38bdf8)"></div>
+          <div style="width:${pct}%;height:100%;background:linear-gradient(90deg,#f59e0b,#ef4444,#38bdf8)"></div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin:2px 0">
-          ${factionBadge}
           ${endingBadge}
+          ${prologueBadge}
           ${st.flightLicense ? '<span class="pill green">✈ Brevetto di Volo</span>' : ''}
         </div>
+        <button class="ui-btn secondary" id="story-btn-replay-faro" style="margin-top:4px;border-color:rgba(56,189,248,0.75);color:#bae6fd">
+          ❄ Rigioca Prologo: Il Colpo di Natale a Faro (23 Dic 2016)
+        </button>
         ${curM ? `
-          <div style="background:#0b1220;padding:9px 11px;border-radius:10px;border:1px solid rgba(56,189,248,0.35);margin-top:4px">
-            <div style="font-size:11px;color:#f59e0b;font-weight:800">MISSIONE ATTIVA • CAP.${curM.chapter} • ${curM.id} ${curM.title}</div>
-            <div style="font-size:12px;color:#f8fafc;margin-top:3px">${curStep ? curStep.label : curM.summary}</div>
+          <div style="background:#0b1220;padding:9px 11px;border-radius:10px;border:1px solid rgba(245,158,11,0.45);margin-top:4px">
+            <div style="font-size:11px;color:#f59e0b;font-weight:800">MISSIONE ATTIVA • CAP.${curM.chapter}/6 • ${curM.id} ${curM.title}</div>
+            <div style="font-size:12px;color:#f8fafc;margin-top:3px">${curM.summary}</div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:3px">Ricompensa: <strong style="color:#4ade80">+€${(curM.rewardCash || 0).toLocaleString('it-IT')}</strong></div>
           </div>
         ` : `
           <div style="background:#0b1220;padding:9px 11px;border-radius:10px;border:1px solid rgba(34,197,94,0.45);margin-top:4px">
-            <div style="font-size:12px;color:#86efac;font-weight:800">Campagna completata! Modalità Libera Post-Storia attiva.</div>
+            <div style="font-size:12px;color:#86efac;font-weight:800">Tutte le 90 missioni completate! La Banda di Faro domina Metropoli. Modalità Libera attiva.</div>
           </div>
         `}
         <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:6px">
           ${curM ? '<button class="ui-btn secondary" id="story-btn-gps">📍 Imposta GPS Obiettivo</button>' : ''}
-          ${curM && curM.id === 'M1.1' && st.currentStepIndex === 0 ? '<button class="ui-btn success" id="story-btn-call-marco">📞 Chiama Marco Bellini</button>' : ''}
           ${curM && !st.freeRoamPause ? '<button class="ui-btn" id="story-btn-skip">⏭ Salta Missione</button>' : ''}
-          ${!st.endingUnlocked ? `<button class="ui-btn ${st.freeRoamPause ? 'success' : 'secondary'}" id="story-btn-freeroam">${st.freeRoamPause ? '▶ Riprendi Campagna Storia' : '⏸ Esplorazione Libera (Pausa Missione)'}</button>` : ''}
+          ${!st.endingUnlocked ? `<button class="ui-btn ${st.freeRoamPause ? 'success' : 'secondary'}" id="story-btn-freeroam">${st.freeRoamPause ? '▶ Riprendi Campagna Storia' : '⏸ Esplorazione Libera (Pausa)'}</button>` : ''}
           ${curM ? '<button class="ui-btn danger" id="story-btn-retry">🔄 Riprova Missione</button>' : ''}
         </div>
       </div>
 
       <div class="ui-card">
-        <h4>📖 Diario Capitoli (5 Capitoli • 15 Missioni)</h4>
-        ${STORY_CHAPTERS.map(ch => `
-          <div style="margin-top:6px;padding:8px 10px;border-radius:10px;background:#0b1220;border:1px solid rgba(148,163,184,0.2)">
-            <div style="font-size:12px;font-weight:800;color:#38bdf8">${ch.title} <span style="color:#94a3b8;font-weight:600">(${ch.area})</span></div>
-            ${ch.missions.map(mId => {
+        <h4>📖 Diario Capitoli (6 Capitoli • 15 Missioni ciascuno • 90 Totali)</h4>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin:4px 0">
+          ${STORY_CHAPTERS.map(ch => {
+            const doneCount = ch.missions.filter(id => completed.includes(id)).length;
+            const isSel = ch.id === selCh.id;
+            return `<button class="ui-btn ${isSel ? '' : 'secondary'}" data-story-ch="${ch.id}" style="min-height:36px;padding:4px 9px;font-size:11px">Cap.${ch.id} (${doneCount}/${ch.missions.length})</button>`;
+          }).join('')}
+        </div>
+        <div style="margin-top:4px;padding:9px 10px;border-radius:10px;background:#0b1220;border:1px solid rgba(148,163,184,0.22)">
+          <div style="font-size:12.5px;font-weight:800;color:#38bdf8">${selCh.title}</div>
+          <div style="font-size:11px;color:#f59e0b;margin-top:2px">📍 ${selCh.area} • ${selCh.subtitle || ''}</div>
+          <div style="margin-top:6px;display:flex;flex-direction:column;gap:5px">
+            ${selCh.missions.map(mId => {
               const m = STORY_MISSIONS.find(x => x.id === mId);
               if (!m) return '';
               const isDone = completed.includes(m.id);
               const isAct = curM && curM.id === m.id;
               const icon = isDone ? '✓' : (isAct ? '▶' : '•');
               const col = isDone ? '#4ade80' : (isAct ? '#f59e0b' : '#94a3b8');
-              return `<div style="font-size:11.5px;margin-top:4px;color:${col}"><strong>${icon} ${m.id} ${m.title}</strong> — <span style="color:#cbd5e1">${m.summary}</span></div>`;
+              return `<div style="font-size:11.5px;line-height:1.35;color:${col};padding:4px 6px;border-radius:7px;background:${isAct ? 'rgba(245,158,11,0.12)' : 'transparent'}">
+                <strong>${icon} ${m.id} ${m.title}</strong>
+                <span style="color:#64748b;font-size:10.5px"> (+€${(m.rewardCash || 0).toLocaleString('it-IT')})</span><br/>
+                <span style="color:#cbd5e1">${m.summary}</span>
+              </div>`;
             }).join('')}
           </div>
-        `).join('')}
+        </div>
       </div>
 
       <div class="ui-card">
-        <h4>🎭 Personaggi Incontrati (${met.length}/${STORY_CHARACTERS.length})</h4>
+        <h4>🎭 Banda di Faro &amp; Protagonisti (${met.length}/${STORY_CHARACTERS.length})</h4>
         <div class="ui-grid" style="margin-top:4px">
           ${STORY_CHARACTERS.map(c => {
-            const seen = met.includes(c.id);
+            const seen = met.includes(c.id) || (c.reunionChapter && activeChapter >= c.reunionChapter && !curM?.id?.startsWith('M1.1'));
+            const isFaroCrew = ['dante_moretti', 'viktor_rinaldi', 'sonia_greco'].includes(c.id);
+            const badgeText = seen
+              ? (isFaroCrew ? '✓ Riunito (Banda Faro)' : '✓ Incontrato')
+              : (isFaroCrew ? `Disperso dal 2016 (Cap.${c.reunionChapter})` : `Cap.${c.reunionChapter || 1}`);
             return `
               <div class="ui-card" style="background:#0b1220;border-color:${seen ? c.accent : 'rgba(148,163,184,0.22)'}">
-                <span class="pill ${seen ? 'green' : ''}">${seen ? 'Incontrato' : 'Da incontrare'}</span>
+                <span class="pill ${seen ? 'green' : ''}">${badgeText}</span>
                 <h4 style="color:${c.accent}">${c.name}</h4>
                 <p><strong style="color:#e2e8f0">${c.role}</strong><br/>📍 ${c.location}</p>
-                <p style="margin-top:3px">${seen ? c.bio : 'Esplora l\'isola o segui la Campagna Storia per incontrarlo.'}</p>
+                <p style="margin-top:3px">${seen ? c.bio : 'Avanza nei capitoli per riunire la vecchia squadra del Colpo di Natale a Faro.'}</p>
               </div>
             `;
           }).join('')}
@@ -194,11 +214,24 @@ export class SmartphoneController {
       </div>
     `;
 
+    const replayBtn = this.bodyEl.querySelector('#story-btn-replay-faro');
+    if (replayBtn) {
+      replayBtn.onclick = () => {
+        this.close();
+        this.game.faroPrologue?.start(true);
+      };
+    }
+
+    this.bodyEl.querySelectorAll('[data-story-ch]').forEach(btn => {
+      btn.onclick = () => {
+        this.selectedStoryChapter = Number(btn.getAttribute('data-story-ch')) || 1;
+        this.game.sound.playPhoneClick();
+        this.render();
+      };
+    });
+
     const gpsBtn = this.bodyEl.querySelector('#story-btn-gps');
     if (gpsBtn) gpsBtn.onclick = () => { story?.setGpsToCurrentObjective(true); this.close(); };
-
-    const marcoBtn = this.bodyEl.querySelector('#story-btn-call-marco');
-    if (marcoBtn) marcoBtn.onclick = () => { this.close(); story?._queueMarcoIntroCall(); };
 
     const freeBtn = this.bodyEl.querySelector('#story-btn-freeroam');
     if (freeBtn) freeBtn.onclick = () => { story?.toggleFreeRoam(); this.render(); };
@@ -209,12 +242,10 @@ export class SmartphoneController {
     const skipBtn = this.bodyEl.querySelector('#story-btn-skip');
     if (skipBtn) {
       skipBtn.onclick = () => {
-        const res = story?.skipCurrentMission();
-        if (res === 'faction_modal') {
-          this.close();
-        } else {
-          this.render();
-        }
+        story?.skipCurrentMission();
+        const nextCur = story?.getCurrentMission();
+        if (nextCur) this.selectedStoryChapter = nextCur.chapter;
+        this.render();
       };
     }
   }

@@ -21,6 +21,7 @@ import { TourFlightController } from './tour_flight.js';
 import { NpcDialogueAI } from './npc_ai.js';
 import { ActivitiesController } from './activities.js';
 import { StoryCampaignController, createDefaultStoryState, sanitizeStoryState } from './story.js';
+import { FaroPrologueController } from './faro_prologue.js';
 
 class NuovaVitaGame {
   constructor() {
@@ -92,6 +93,7 @@ class NuovaVitaGame {
 
     this._initPlayerAndNpcs();
     this.story = new StoryCampaignController(this);
+    this.faroPrologue = new FaroPrologueController(this);
     this._initBulletTracers();
     this._initUnderwaterBubbles();
     this._restorePositionFromState();
@@ -106,8 +108,17 @@ class NuovaVitaGame {
     window.__METROPOLI_BOOT_OK__ = true;
     setTimeout(() => {
       document.getElementById('boot-screen')?.classList.add('hidden');
-      this.ui.showToast(`Benvenuto in Nuova Vita: Metropoli • ${this.weather.getDateParts().shortFormatted}`);
-      try { this.story.startIntroIfNeeded(); } catch (err) { console.warn('Story intro skip:', err); }
+      if (this._isFreshNewGame && !this.state.story?.prologueCompleted) {
+        try {
+          this.faroPrologue.start(false);
+        } catch (err) {
+          console.warn('Faro prologue fallback:', err);
+          this.story.startIntroIfNeeded();
+        }
+      } else {
+        this.ui.showToast(`Benvenuto in Nuova Vita: Metropoli • ${this.weather.getDateParts().shortFormatted}`);
+        try { this.story.startIntroIfNeeded(); } catch (err) { console.warn('Story intro skip:', err); }
+      }
     }, 320);
 
     this.clock = new THREE.Clock();
@@ -154,11 +165,24 @@ class NuovaVitaGame {
       stats: { kmPercorsi: 0, velMax: 0, rapine: 0, lavoriCompletati: 0 },
       story: createDefaultStoryState()
     };
+    this._isFreshNewGame = true;
     try {
       if (window.AndroidBridge?.getInitialStateJson) {
         const raw = window.AndroidBridge.getInitialStateJson();
         if (raw && raw.length > 2) {
           const parsed = JSON.parse(raw);
+          const rawStory = parsed.story && typeof parsed.story === 'object' ? parsed.story : null;
+          const hasPriorProgress = Boolean(
+            (parsed.calendarMinutes || 0) > 0 ||
+            rawStory?.introSeen === true ||
+            (Array.isArray(rawStory?.completedMissions) && rawStory.completedMissions.length > 0) ||
+            (parsed.stats?.kmPercorsi || 0) > 0
+          );
+          const explicitPrologueFlag = rawStory && typeof rawStory.prologueCompleted === 'boolean'
+            ? rawStory.prologueCompleted
+            : null;
+          const isExistingPlayedSave = explicitPrologueFlag === true || (explicitPrologueFlag === null && hasPriorProgress);
+          this._isFreshNewGame = !isExistingPlayedSave;
           return {
             ...defaults,
             ...parsed,
@@ -170,7 +194,7 @@ class NuovaVitaGame {
             garageVehicles: Array.isArray(parsed.garageVehicles) ? parsed.garageVehicles : [],
             collectiblesFound: Array.isArray(parsed.collectiblesFound) ? parsed.collectiblesFound : [],
             raceRecords: parsed.raceRecords || {},
-            story: sanitizeStoryState(parsed.story)
+            story: sanitizeStoryState(parsed.story, isExistingPlayedSave)
           };
         }
       }
@@ -763,11 +787,13 @@ class NuovaVitaGame {
     window.__METROPOLI_APPLY_STATE__ = (jsonStr) => {
       try {
         const parsed = JSON.parse(jsonStr);
-        this.state = { ...this.state, ...parsed, story: sanitizeStoryState(parsed.story) };
+        this._isFreshNewGame = true;
+        this.state = { ...this.state, ...parsed, story: createDefaultStoryState() };
         this.weather.calendarMinutes = this.state.calendarMinutes || 0;
         this.weather.setWeather(this.state.weatherState || 'SERENO', true);
         this.interiors.clearInterior();
         if (this.tourFlight?.active) this.tourFlight.finish();
+        if (this.faroPrologue?.active) this.faroPrologue.finishPrologue(true);
         this.playerVehicle = null;
         this.ui.setDrivingMode(false, false);
         this.player.x = this.state.posX || 0;
@@ -778,9 +804,13 @@ class NuovaVitaGame {
         if (this.story) {
           this.story._syncMissionObjects();
           this.story._refreshHud(true);
-          this.story.startIntroIfNeeded();
         }
-        this.ui.showToast(`Nuova partita avviata (${this.weather.getDateParts().shortFormatted})!`);
+        if (this.faroPrologue) {
+          this.faroPrologue.start(false);
+        } else {
+          this.story?.startIntroIfNeeded();
+          this.ui.showToast(`Nuova partita avviata (${this.weather.getDateParts().shortFormatted})!`);
+        }
       } catch (e) { console.error(e); }
     };
   }
@@ -853,6 +883,10 @@ class NuovaVitaGame {
   }
 
   fireWeapon() {
+    if (this.faroPrologue?.active) {
+      this.faroPrologue.handleFire();
+      return;
+    }
     if (this.playerVehicle || this.fireCooldown > 0 || this.ui.isModalOpen || this.phone.isOpen || this.isSwimming || this.tourFlight?.active) return;
     const w = this.currentWeaponId;
     if ((this.state.ammo[w] || 0) <= 0) {
@@ -970,8 +1004,8 @@ class NuovaVitaGame {
     this.weather.advanceMinutes(120);
     this.sound.playBeep(980, 0.25, 0.2);
     this.ui.showToast(`Trasportato d'urgenza al ${nearestER.name}! Ticket: €${Math.round(fee)}`);
-    const curStoryId = this.story?.getCurrentMission?.()?.id;
-    if (curStoryId === 'M3.3' || curStoryId === 'M5.2') {
+    const curStoryM = this.story?.getCurrentMission?.();
+    if (curStoryM && (curStoryM.kind === 'ambush' || curStoryM.kind === 'convoy')) {
       this.story.retryCurrentMission();
     }
     this.syncCloudNow();
@@ -1012,8 +1046,9 @@ class NuovaVitaGame {
     }
     if (this.interiors.isIndoors()) {
       const it = this.interiors.findNearestInteractable(this.player.x, this.player.z);
-      if (it?.action?.type === 'zecca_print' && this.story?.getCurrentStep()?.id === 'talk_clara') {
-        return 'Parla con Direttrice Clara De Santis (Storia)';
+      const curStoryM = this.story?.getCurrentMission?.();
+      if (it?.action?.type === 'zecca_print' && curStoryM && curStoryM.id === 'M6.10') {
+        return 'Forza il Caveau Blindato della Zecca (Storia)';
       }
       if (it) return it.label;
       const indoorStoryNpc = this.story?.findNearbyStoryNpc(this.player.x, this.player.z);
@@ -1040,6 +1075,10 @@ class NuovaVitaGame {
   }
 
   handleInteract() {
+    if (this.faroPrologue?.active) {
+      this.faroPrologue.handleInteract();
+      return;
+    }
     if (this.ui.isModalOpen || this.phone.isOpen || this._crashLock) return;
 
     // 1. Tour Flight Cabin interactions
@@ -1926,6 +1965,11 @@ class NuovaVitaGame {
 
     this.graphics.tickFps(dt, this);
     this.ui.input.invertPitch = Boolean(this.graphics.invertFlightPitch);
+
+    if (this.faroPrologue?.active) {
+      this.faroPrologue.update(dt);
+      return;
+    }
 
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     if (this.ui.input.fire && this.currentWeaponId === 'smg' && this.fireCooldown <= 0) {
