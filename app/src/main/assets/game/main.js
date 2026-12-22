@@ -89,9 +89,9 @@ class NuovaVitaGame {
     this.tourFlight = new TourFlightController(this);
     this.npcAI = new NpcDialogueAI(this);
     this.activities = new ActivitiesController(this);
-    this.story = new StoryCampaignController(this);
 
     this._initPlayerAndNpcs();
+    this.story = new StoryCampaignController(this);
     this._initBulletTracers();
     this._initUnderwaterBubbles();
     this._restorePositionFromState();
@@ -103,10 +103,11 @@ class NuovaVitaGame {
 
     this._snapCameraToPlayer();
 
+    window.__METROPOLI_BOOT_OK__ = true;
     setTimeout(() => {
       document.getElementById('boot-screen')?.classList.add('hidden');
       this.ui.showToast(`Benvenuto in Nuova Vita: Metropoli • ${this.weather.getDateParts().shortFormatted}`);
-      this.story.startIntroIfNeeded();
+      try { this.story.startIntroIfNeeded(); } catch (err) { console.warn('Story intro skip:', err); }
     }, 320);
 
     this.clock = new THREE.Clock();
@@ -2098,6 +2099,20 @@ class NuovaVitaGame {
   }
 }
 
-window.addEventListener('DOMContentLoaded', () => {
-  window.__GAME__ = new NuovaVitaGame();
-});
+function bootNuovaVitaGame() {
+  if (window.__GAME__) return;
+  try {
+    window.__GAME__ = new NuovaVitaGame();
+  } catch (err) {
+    console.error('NuovaVitaGame boot failure:', err);
+    if (typeof window.__METROPOLI_BOOT_FAIL__ === 'function') {
+      window.__METROPOLI_BOOT_FAIL__(err && err.message ? err.message : String(err));
+    }
+  }
+}
+
+if (document.readyState === 'loading') {
+  window.addEventListener('DOMContentLoaded', bootNuovaVitaGame, { once: true });
+} else {
+  bootNuovaVitaGame();
+}

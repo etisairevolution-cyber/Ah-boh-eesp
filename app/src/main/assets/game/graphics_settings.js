@@ -495,14 +495,6 @@ export class GraphicsSettingsManager {
       if (game?.ui?.showToast) game.ui.showToast('Diagnostica copiata negli appunti!');
     });
 
-    overlay.querySelector('#gfx-diag-copy').addEventListener('click', () => {
-      const txt = this._buildDiagnosticsLine(this._activeGame || game);
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(txt).catch(() => {});
-      }
-      if (game?.ui?.showToast) game.ui.showToast('Diagnostica copiata negli appunti!');
-    });
-
     overlay.querySelector('#gfx-close-x').addEventListener('click', () => this.closeModal());
     overlay.querySelector('#gfx-save-close').addEventListener('click', () => this.closeModal());
   }

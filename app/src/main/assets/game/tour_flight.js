@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { createHumanoidRig } from './vehicles.js';
 import { getLambertMaterial } from './materials.js';
-import { getLambertMaterial } from './materials.js';
 
 // Walkable 3D Commercial Airliner Cabin + Timed 2:00 Guided Island Tour (#214, #215)
 // Features: DoubleSide fuselage shell, 1.4m aisle, 6 rows (1A-6D) with tray tables & overhead bins,

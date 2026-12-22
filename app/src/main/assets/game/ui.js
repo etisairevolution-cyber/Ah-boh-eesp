@@ -1,7 +1,6 @@
 import { WEATHER_META, getWeatherDisplayIcon } from './weather.js';
 import { sampleIslandCoastPolygon } from './world_flora.js';
 import { CITY_DEFS, VIADUCT_SPLINES, CURVED_ROADS } from './road_network.js';
-import { CITY_DEFS, VIADUCT_SPLINES, CURVED_ROADS } from './road_network.js';
 
 // Throttled 10Hz HUD + 15Hz Rounded-Clip Minimap (#206, #213),
 // FIFO 2-item Toast Stack (#160, #205), Directional Damage Vignette (#161),

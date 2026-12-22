@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { createHumanoidRig } from './vehicles.js';
 import { getLambertMaterial } from './materials.js';
-import { getLambertMaterial } from './materials.js';
 
 // Anti-Clipping Multi-Room Interiors (#141-#152, #198, #200, #201, #207)
 // - THREE.DoubleSide on ALL walls/floors/ceilings/partitions + outer opaque containment shell

@@ -4,8 +4,6 @@ import { SEA_LEVEL, waterHeight, LIDO_DOCK_POS, getIslandSignedDistance } from '
 import { buildAmbientHelicopterMesh } from './world_landmarks.js';
 import { ROAD_GRAPH, CITY_DEFS } from './road_network.js';
 import { getSharedTextures, getLambertMaterial } from './materials.js';
-import { ROAD_GRAPH, CITY_DEFS } from './road_network.js';
-import { getSharedTextures, getLambertMaterial } from './materials.js';
 
 // High-Poly Vehicle, Boat, Helicopter & Aircraft specifications with realistic physical parameters
 export const VEHICLE_SPECS = {

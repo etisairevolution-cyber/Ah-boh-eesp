@@ -51,7 +51,18 @@
     .boot-sub { font-size: 13px; color: var(--muted); }
     .boot-bar { width: 240px; height: 6px; border-radius: 99px; background: rgba(255,255,255,0.12); overflow: hidden; }
     .boot-fill { height: 100%; width: 35%; background: linear-gradient(90deg, var(--primary), var(--accent)); animation: bootPulse 1.2s ease-in-out infinite alternate; }
+    .boot-fill.stalled { animation: none; width: 100%; background: var(--danger); }
     @keyframes bootPulse { from { width: 25%; } to { width: 92%; } }
+    #boot-error {
+      display: none; max-width: min(440px, 88vw); padding: 10px 14px; border-radius: 12px;
+      background: rgba(127, 29, 29, 0.90); border: 1px solid rgba(248, 113, 113, 0.65);
+      color: #fecaca; font-size: 12px; line-height: 1.4; text-align: center;
+    }
+    #btn-boot-retry {
+      display: none; min-height: 48px; min-width: 180px; padding: 0 22px; border-radius: 12px;
+      border: 1.5px solid var(--primary); background: var(--primary); color: #0b0f17;
+      font-weight: 800; font-size: 14px; cursor: pointer;
+    }
 
     /* Directional Damage Vignette (#161) */
     #damage-vignette {
@@ -538,8 +549,10 @@
 <body>
   <div id="boot-screen">
     <div class="boot-title">NUOVA VITA: METROPOLI</div>
-    <div class="boot-sub">Caricamento isola 3D, 4 città, viadotti 2+2 e salvataggio locale...</div>
-    <div class="boot-bar"><div class="boot-fill"></div></div>
+    <div class="boot-sub" id="boot-sub">Caricamento isola 3D, 4 città, viadotti 2+2 e salvataggio locale...</div>
+    <div class="boot-bar"><div class="boot-fill" id="boot-fill"></div></div>
+    <div id="boot-error" role="alert"></div>
+    <button id="btn-boot-retry" type="button">Riprova Caricamento</button>
   </div>
 
   <canvas id="game-canvas"></canvas>
@@ -737,6 +750,46 @@
     </div>
   </div>
 
+  <script>
+    (function () {
+      window.__METROPOLI_BOOT_OK__ = false;
+      window.__METROPOLI_BOOT_FAIL__ = function (detail) {
+        if (window.__METROPOLI_BOOT_OK__) return;
+        var errBox = document.getElementById('boot-error');
+        var retryBtn = document.getElementById('btn-boot-retry');
+        var fill = document.getElementById('boot-fill');
+        var sub = document.getElementById('boot-sub');
+        if (fill) fill.classList.add('stalled');
+        if (sub) sub.textContent = 'Caricamento interrotto.';
+        if (errBox) {
+          errBox.textContent = 'Impossibile avviare il motore 3D: ' + String(detail || 'errore sconosciuto');
+          errBox.style.display = 'block';
+        }
+        if (retryBtn) {
+          retryBtn.style.display = 'inline-flex';
+          retryBtn.style.alignItems = 'center';
+          retryBtn.style.justifyContent = 'center';
+          retryBtn.onclick = function () { window.location.reload(); };
+        }
+      };
+      window.addEventListener('error', function (ev) {
+        if (!window.__METROPOLI_BOOT_OK__) {
+          window.__METROPOLI_BOOT_FAIL__(ev && ev.message ? ev.message : 'Errore script in avvio');
+        }
+      });
+      window.addEventListener('unhandledrejection', function (ev) {
+        if (!window.__METROPOLI_BOOT_OK__) {
+          var reason = ev && ev.reason ? (ev.reason.message || String(ev.reason)) : 'Errore asincrono in avvio';
+          window.__METROPOLI_BOOT_FAIL__(reason);
+        }
+      });
+      setTimeout(function () {
+        if (!window.__METROPOLI_BOOT_OK__) {
+          window.__METROPOLI_BOOT_FAIL__('Avvio scaduto (12s). Controlla la connessione o riprova.');
+        }
+      }, 12000);
+    })();
+  </script>
   <script type="module" src="./main.js"></script>
 </body>
 </html>
