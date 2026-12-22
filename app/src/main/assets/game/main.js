@@ -1338,13 +1338,18 @@ class NuovaVitaGame {
 
   _updatePlayerOnFoot(dt) {
     const inp = this.ui.input;
-    const moveFwd = (inp.forward ? 1 : 0) - (inp.backward ? 1 : 0);
-    const moveSide = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+    const keyFwd = (inp.forward ? 1 : 0) - (inp.backward ? 1 : 0);
+    const keySide = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+    const moveFwd = Math.abs(inp.analogY || 0) > 0.01 ? inp.analogY : keyFwd;
+    const moveSide = Math.abs(inp.analogX || 0) > 0.01 ? inp.analogX : keySide;
+    const rawMag = Math.hypot(moveFwd, moveSide);
+    const throttle = Math.min(1, rawMag);
+    const isSprinting = Boolean(inp.sprint || inp.autoSprint);
 
     // Energy management (#187)
     if (this.state.energy === undefined) this.state.energy = 100;
-    const moving = (moveFwd !== 0 || moveSide !== 0);
-    if (moving && inp.sprint && !this.isSwimming) {
+    const moving = throttle > 0.01;
+    if (moving && isSprinting && !this.isSwimming) {
       this.state.energy = Math.max(0, this.state.energy - dt * 1.35);
     } else if (moving && this.isSwimming) {
       this.state.energy = Math.max(0, this.state.energy - dt * 0.95);
@@ -1355,19 +1360,19 @@ class NuovaVitaGame {
     const tiredFactor = this.state.energy < 15 ? 0.72 : 1.0;
     const maxSpd = this.isSwimming
       ? (this.isUnderwater ? 4.2 : 5.0)
-      : (inp.sprint ? 10.5 * tiredFactor : 5.4);
+      : (isSprinting ? 10.5 * tiredFactor : 5.4);
 
     let dx = 0, dz = 0;
     if (moving && !(this.tourFlight?.active && this.tourFlight.seated)) {
-      const len = Math.hypot(moveFwd, moveSide);
-      const nf = moveFwd / len;
-      const ns = moveSide / len;
+      const nf = moveFwd / rawMag;
+      const ns = moveSide / rawMag;
+      const curSpd = maxSpd * (isSprinting ? 1.0 : Math.max(0.32, throttle));
       const sinY = Math.sin(this.cameraYaw);
       const cosY = Math.cos(this.cameraYaw);
-      dx = (-sinY * nf + cosY * ns) * maxSpd;
-      dz = (-cosY * nf - sinY * ns) * maxSpd;
+      dx = (-sinY * nf + cosY * ns) * curSpd;
+      dz = (-cosY * nf - sinY * ns) * curSpd;
       this.player.yaw = Math.atan2(-dx, -dz);
-      this.player.speed = maxSpd;
+      this.player.speed = curSpd;
     } else {
       this.player.speed = 0;
     }

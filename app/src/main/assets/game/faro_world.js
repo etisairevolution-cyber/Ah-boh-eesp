@@ -387,11 +387,11 @@ export function buildFaroScene() {
   const bankGroup = new THREE.Group();
   scene.add(bankGroup);
 
-  const rockMat = getLambertMaterial('#3a3634', { side: THREE.DoubleSide });
-  const timberMat = getLambertMaterial('#6b4423');
-  const vaultSteelMat = getLambertMaterial('#334155', { side: THREE.DoubleSide });
+  const rockMat = getLambertMaterial('#5c554f', { side: THREE.DoubleSide });
+  const timberMat = getLambertMaterial('#8a5a32');
+  const vaultSteelMat = getLambertMaterial('#475569', { side: THREE.DoubleSide });
   const marbleFloorMat = getLambertMaterial('#cbd5e1', { side: THREE.DoubleSide });
-  const bankWallMat = getLambertMaterial('#475569', { side: THREE.DoubleSide });
+  const bankWallMat = getLambertMaterial('#64748b', { side: THREE.DoubleSide });
 
   // 4A. Underground Excavation Tunnel (z: -33 .. -17, width 5.2, height 3.4)
   const tunFloor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.6, 0.3, 17)), rockMat);
@@ -418,9 +418,11 @@ export function buildFaroScene() {
     const lamp = new THREE.Mesh(workLampGeo, workLampMat); lamp.position.set(0, 3.0, tz);
     bankGroup.add(pL, pR, topB, lamp);
   }
-  const tunnelPointLight = new THREE.PointLight(0xffb347, 1.8, 22);
-  tunnelPointLight.position.set(0, 2.6, -24);
-  bankGroup.add(tunnelPointLight);
+  const tunnelPointLight = new THREE.PointLight(0xffc978, 3.4, 26);
+  tunnelPointLight.position.set(0, 2.7, -23);
+  const tunnelStartLight = new THREE.PointLight(0xffb85c, 2.8, 18);
+  tunnelStartLight.position.set(0, 2.7, -30);
+  bankGroup.add(tunnelPointLight, tunnelStartLight);
 
   // 4B. Bank Interior Shell: Vault Room (z: -17..-8) + Corridor & Marble Atrium (z: -8..+10)
   const bankFloor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(16, 0.3, 28)), marbleFloorMat);

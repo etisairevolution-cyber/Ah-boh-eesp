@@ -1903,9 +1903,12 @@ export class VehicleManager {
     if (v.state === 'crashing') return;
     const gasIn = input.forward ? 1 : 0;
     const brakeIn = input.backward ? 1 : 0;
-    const steerIn = (input.left ? 1 : 0) - (input.right ? 1 : 0);
-    const climbIn = (input.climb || input.jump) ? 1 : 0;
-    const descendIn = input.descend ? 1 : 0;
+    const keySteer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const steerIn = Math.abs(input.analogX || 0) > 0.01 ? -input.analogX : keySteer;
+    const stickUp = Math.max(0, input.analogY || 0);
+    const stickDown = Math.max(0, -(input.analogY || 0));
+    const climbIn = Math.max((input.climb || input.jump) ? 1 : 0, stickUp > 0.22 ? stickUp : 0);
+    const descendIn = Math.max(input.descend ? 1 : 0, stickDown > 0.22 ? stickDown : 0);
 
     if (v.mainRotor) v.mainRotor.rotation.y += dt * (v.airborne ? 24.0 : 12.0);
     if (v.tailRotor) v.tailRotor.rotation.x += dt * 30.0;
@@ -1949,7 +1952,8 @@ export class VehicleManager {
   _updateBoatPhysics(v, dt, input, timeSec) {
     const gasIn = input.forward ? 1 : 0;
     const brakeIn = input.backward ? 1 : 0;
-    const steerIn = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const keySteer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const steerIn = Math.abs(input.analogX || 0) > 0.01 ? -input.analogX : keySteer;
 
     if (gasIn > 0) {
       v.speed = Math.min(v.spec.maxSpeed, v.speed + v.spec.accel * dt);
@@ -2022,10 +2026,13 @@ export class VehicleManager {
 
     const gasIn = input.forward ? 1 : 0;
     const brakeIn = input.backward ? 1 : 0;
-    const steerIn = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const keySteer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const steerIn = Math.abs(input.analogX || 0) > 0.01 ? -input.analogX : keySteer;
     const invert = Boolean(input.invertPitch);
-    const rawClimb = (input.climb || input.jump) ? 1 : 0;
-    const rawDesc = input.descend ? 1 : 0;
+    const stickUp = Math.max(0, input.analogY || 0);
+    const stickDown = Math.max(0, -(input.analogY || 0));
+    const rawClimb = Math.max((input.climb || input.jump) ? 1 : 0, stickUp > 0.22 ? stickUp : 0);
+    const rawDesc = Math.max(input.descend ? 1 : 0, stickDown > 0.22 ? stickDown : 0);
     const climbIn = invert ? rawDesc : rawClimb;
     const descendIn = invert ? rawClimb : rawDesc;
 
@@ -2513,7 +2520,8 @@ export class VehicleManager {
         } else {
           const gasIn = input.forward ? 1 : 0;
           const brakeIn = input.backward ? 1 : 0;
-          const steerIn = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+          const keySteer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+          const steerIn = Math.abs(input.analogX || 0) > 0.01 ? -input.analogX : keySteer;
           const handbrake = input.jump;
 
           let vFwd = v.vx * fx + v.vz * fz;

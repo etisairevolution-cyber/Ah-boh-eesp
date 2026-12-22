@@ -197,8 +197,7 @@ export class FaroPrologueController {
 
   _setControlsMode(mode) {
     // mode: 'foot' | 'gunner' | 'cinematic'
-    const dpad = document.getElementById('dpad-foot');
-    const steer = document.getElementById('steer-car');
+    const stick = document.getElementById('analog-stick');
     const footAct = document.getElementById('foot-actions');
     const carPed = document.getElementById('car-pedals');
     const airPed = document.getElementById('aircraft-pedals');
@@ -210,14 +209,17 @@ export class FaroPrologueController {
     const btnReload = document.getElementById('btn-reload');
     const btnJump = document.querySelector('#foot-actions [data-key="Space"]');
 
-    if (steer) steer.style.display = 'none';
     if (carPed) carPed.style.display = 'none';
     if (airPed) airPed.style.display = 'none';
     if (speedo) speedo.style.display = 'none';
     if (phoneRow) phoneRow.style.display = 'none';
 
     if (mode === 'foot') {
-      if (dpad) dpad.style.display = 'block';
+      if (stick) {
+        stick.style.display = 'block';
+        stick.classList.remove('vehicle-mode');
+      }
+      if (this.game.ui) this.game.ui.inVehicleMode = false;
       if (footAct) footAct.style.display = 'flex';
       if (btnInteract) btnInteract.style.display = 'flex';
       if (btnFire) btnFire.style.display = 'flex';
@@ -227,7 +229,8 @@ export class FaroPrologueController {
       if (this.lockBtn) this.lockBtn.style.display = 'none';
       if (this.reticleEl) this.reticleEl.style.display = 'none';
     } else if (mode === 'gunner') {
-      if (dpad) dpad.style.display = 'none';
+      if (stick) stick.style.display = 'none';
+      this.game.ui?.releaseAllTouchInputs?.();
       if (footAct) footAct.style.display = 'flex';
       if (btnInteract) btnInteract.style.display = 'none';
       if (btnSprint) btnSprint.style.display = 'none';
@@ -237,7 +240,8 @@ export class FaroPrologueController {
       if (this.lockBtn) this.lockBtn.style.display = 'inline-flex';
       if (this.reticleEl) this.reticleEl.style.display = 'block';
     } else {
-      if (dpad) dpad.style.display = 'none';
+      if (stick) stick.style.display = 'none';
+      this.game.ui?.releaseAllTouchInputs?.();
       if (footAct) footAct.style.display = 'none';
       if (this.lockBtn) this.lockBtn.style.display = 'none';
       if (this.reticleEl) this.reticleEl.style.display = 'none';
@@ -760,7 +764,7 @@ export class FaroPrologueController {
     // Restore Metropoli 2026 HUD & Controls cleanly
     const mainHud = document.getElementById('hud');
     if (mainHud) mainHud.style.visibility = 'visible';
-    const clearIds = ['dpad-foot', 'steer-car', 'foot-actions', 'car-pedals', 'aircraft-pedals', 'speedo', 'btn-interact', 'btn-fire', 'btn-sprint-toggle', 'btn-reload'];
+    const clearIds = ['analog-stick', 'foot-actions', 'car-pedals', 'aircraft-pedals', 'speedo', 'btn-interact', 'btn-fire', 'btn-sprint-toggle', 'btn-reload'];
     for (const id of clearIds) {
       const el = document.getElementById(id);
       if (el) el.style.display = '';
@@ -899,14 +903,19 @@ export class FaroPrologueController {
 
   _moveOnFoot(dt) {
     const inp = this.game.ui.input;
-    const { dx, dy } = this.game.ui.consumeLookDelta();
-    this.camYaw -= dx * 0.0046;
-    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0036, -0.35, 0.55);
+    const { dx, dy } = this.game.ui.consumeCameraDelta();
+    this.camYaw -= dx;
+    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy, -0.35, 0.55);
 
-    const mx = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
-    const mz = (inp.forward ? 1 : 0) - (inp.backward ? 1 : 0);
+    const keyX = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+    const keyZ = (inp.forward ? 1 : 0) - (inp.backward ? 1 : 0);
+    const mx = Math.abs(inp.analogX || 0) > 0.01 ? inp.analogX : keyX;
+    const mz = Math.abs(inp.analogY || 0) > 0.01 ? inp.analogY : keyZ;
+    const mag = Math.hypot(mx, mz);
+    const isSprinting = Boolean(inp.sprint || inp.autoSprint);
+
     let speed = 0;
-    if (mx !== 0 || mz !== 0) {
+    if (mag > 0.01) {
       const fx = -Math.sin(this.camYaw);
       const fz = -Math.cos(this.camYaw);
       const rx = Math.cos(this.camYaw);
@@ -915,7 +924,8 @@ export class FaroPrologueController {
       let vz = fz * mz + rz * mx;
       const len = Math.hypot(vx, vz) || 1;
       vx /= len; vz /= len;
-      speed = inp.sprint ? 7.4 : 4.8;
+      const throttle = Math.min(1, mag);
+      speed = isSprinting ? 7.6 : (5.0 * Math.max(0.35, throttle));
       const nx = this.px + vx * speed * dt;
       const nz = this.pz + vz * speed * dt;
 
@@ -1162,9 +1172,9 @@ export class FaroPrologueController {
     }
 
     // Passenger-window Heavy Machine Gun camera (looking back-right toward pursuing cruisers)
-    const { dx, dy } = this.game.ui.consumeLookDelta();
-    this.gunYaw = THREE.MathUtils.clamp(this.gunYaw - dx * 0.0042, -1.15, 1.15);
-    this.gunPitch = THREE.MathUtils.clamp(this.gunPitch - dy * 0.0032, -0.35, 0.35);
+    const { dx, dy } = this.game.ui.consumeCameraDelta();
+    this.gunYaw = THREE.MathUtils.clamp(this.gunYaw - dx * 0.95, -1.15, 1.15);
+    this.gunPitch = THREE.MathUtils.clamp(this.gunPitch - dy * 0.85, -0.35, 0.35);
 
     const camBaseYaw = roadYaw + Math.PI; // Rear view out passenger window
     const rightX = Math.cos(roadYaw);
@@ -1373,9 +1383,9 @@ export class FaroPrologueController {
     }
 
     // Open side-door gunner camera (looking out starboard door toward pursuing police helicopters)
-    const { dx, dy } = this.game.ui.consumeLookDelta();
-    this.gunYaw = THREE.MathUtils.clamp(this.gunYaw - dx * 0.0044, -1.25, 1.25);
-    this.gunPitch = THREE.MathUtils.clamp(this.gunPitch - dy * 0.0034, -0.55, 0.55);
+    const { dx, dy } = this.game.ui.consumeCameraDelta();
+    this.gunYaw = THREE.MathUtils.clamp(this.gunYaw - dx * 0.95, -1.25, 1.25);
+    this.gunPitch = THREE.MathUtils.clamp(this.gunPitch - dy * 0.85, -0.55, 0.55);
 
     const doorBaseYaw = this.heliYaw - Math.PI * 0.5;
     const rx = Math.cos(this.heliYaw);

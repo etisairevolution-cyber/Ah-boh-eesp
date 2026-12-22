@@ -391,21 +391,79 @@
     .touch-btn.danger { border-color: rgba(239, 68, 68, 0.75); color: #fca5a5; }
     .touch-btn.success { border-color: rgba(34, 197, 94, 0.75); color: #86efac; }
 
-    #dpad-foot {
-      position: absolute; bottom: 16px; left: 16px;
-      display: grid; grid-template-columns: 48px 48px 48px; grid-template-rows: 48px 48px 48px; gap: 4px;
+    /* Fixed Bottom-Left Tactile Analog Stick (Foot 360° + Auto-Sprint Edge + Car/Boat/Aircraft Steering) */
+    #analog-stick {
+      position: absolute;
+      bottom: calc(18px + var(--safe-bottom));
+      left: calc(18px + var(--safe-left));
+      width: 132px; height: 132px;
+      border-radius: 50%;
+      pointer-events: auto; touch-action: none;
+      background: rgba(12, 18, 28, 0.78);
+      border: 2px solid rgba(148, 163, 184, 0.48);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+      transition: border-color 0.1s ease, box-shadow 0.1s ease;
     }
-    #dpad-foot .touch-btn { min-width: 48px; min-height: 48px; font-size: 16px; }
-    #dpad-foot .up { grid-column: 2; grid-row: 1; }
-    #dpad-foot .left { grid-column: 1; grid-row: 2; }
-    #dpad-foot .right { grid-column: 3; grid-row: 2; }
-    #dpad-foot .down { grid-column: 2; grid-row: 3; }
-
-    #steer-car {
-      display: none; position: absolute; bottom: 16px; left: 16px;
-      gap: 12px; align-items: center;
+    #analog-stick.active {
+      border-color: rgba(245, 158, 11, 0.85);
+      box-shadow: 0 0 18px rgba(245, 158, 11, 0.28);
     }
-    #steer-car .touch-btn { width: 72px; height: 70px; font-size: 24px; }
+    #analog-stick.sprinting {
+      border-color: #f59e0b;
+      box-shadow: 0 0 22px rgba(245, 158, 11, 0.55);
+    }
+    #analog-stick.vehicle-mode {
+      border-color: rgba(56, 189, 248, 0.65);
+    }
+    #analog-stick.vehicle-mode.active {
+      border-color: #38bdf8;
+      box-shadow: 0 0 20px rgba(56, 189, 248, 0.38);
+    }
+    .analog-sprint-ring {
+      position: absolute; inset: 10px; border-radius: 50%;
+      border: 1.5px dashed rgba(245, 158, 11, 0.36);
+      pointer-events: none;
+    }
+    #analog-stick.sprinting .analog-sprint-ring {
+      border-color: rgba(251, 191, 36, 0.92);
+    }
+    #analog-stick.vehicle-mode .analog-sprint-ring {
+      border-color: rgba(56, 189, 248, 0.25);
+    }
+    .analog-tick {
+      position: absolute; background: rgba(148, 163, 184, 0.55);
+      border-radius: 2px; pointer-events: none;
+    }
+    .analog-tick.n { top: 6px; left: 50%; width: 3px; height: 8px; transform: translateX(-50%); }
+    .analog-tick.s { bottom: 6px; left: 50%; width: 3px; height: 8px; transform: translateX(-50%); }
+    .analog-tick.w { left: 6px; top: 50%; width: 8px; height: 3px; transform: translateY(-50%); }
+    .analog-tick.e { right: 6px; top: 50%; width: 8px; height: 3px; transform: translateY(-50%); }
+    #analog-knob {
+      position: absolute; left: 50%; top: 50%;
+      width: 54px; height: 54px; margin: -27px 0 0 -27px;
+      border-radius: 50%; pointer-events: none;
+      background: radial-gradient(circle at 35% 32%, #475569, #1e293b 72%);
+      border: 2.5px solid rgba(248, 250, 252, 0.78);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+      will-change: transform;
+    }
+    #analog-stick.active #analog-knob {
+      border-color: #f59e0b;
+      background: radial-gradient(circle at 35% 32%, #f59e0b, #b45309 78%);
+    }
+    #analog-stick.vehicle-mode.active #analog-knob {
+      border-color: #38bdf8;
+      background: radial-gradient(circle at 35% 32%, #38bdf8, #0369a1 78%);
+    }
+    #analog-sprint-badge {
+      position: absolute; top: -22px; left: 50%; transform: translateX(-50%);
+      font-size: 10px; font-weight: 900; letter-spacing: 0.6px;
+      color: #fbbf24; background: rgba(11, 15, 23, 0.88);
+      border: 1px solid rgba(245, 158, 11, 0.7); border-radius: 99px;
+      padding: 1px 8px; pointer-events: none; opacity: 0;
+      transition: opacity 0.1s ease; white-space: nowrap;
+    }
+    #analog-stick.sprinting #analog-sprint-badge { opacity: 1; }
 
     .right-cluster {
       position: absolute; bottom: 14px; right: 14px;
@@ -598,7 +656,7 @@
       pointer-events: auto; background: rgba(15, 23, 42, 0.92); color: #f8fafc;
       border: 1.5px solid rgba(245, 158, 11, 0.75); border-radius: 12px;
       padding: 8px 13px; font-size: 12px; font-weight: 800; min-height: 44px;
-      cursor: pointer; white-space: nowrap;
+      margin-right: 66px; cursor: pointer; white-space: nowrap;
     }
     #prologue-subtitle {
       display: none; align-self: center; max-width: 520px; width: 92%;
@@ -769,18 +827,16 @@
     </button>
   </div>
 
-  <!-- Non-Joystick Tactile Touch Controls -->
+  <!-- Fixed Bottom-Left Analog Stick + Right-Side Tactile Action Controls -->
   <div id="touch-controls">
-    <div id="dpad-foot">
-      <button class="touch-btn up" data-key="KeyW">▲</button>
-      <button class="touch-btn left" data-key="KeyA">◄</button>
-      <button class="touch-btn right" data-key="KeyD">►</button>
-      <button class="touch-btn down" data-key="KeyS">▼</button>
-    </div>
-
-    <div id="steer-car">
-      <button class="touch-btn accent" data-key="KeyA">◄</button>
-      <button class="touch-btn accent" data-key="KeyD">►</button>
+    <div id="analog-stick" aria-label="Stick analogico movimento e sterzo">
+      <div class="analog-sprint-ring"></div>
+      <div class="analog-tick n"></div>
+      <div class="analog-tick s"></div>
+      <div class="analog-tick w"></div>
+      <div class="analog-tick e"></div>
+      <div id="analog-knob"></div>
+      <div id="analog-sprint-badge">SCATTO</div>
     </div>
 
     <div class="right-cluster">

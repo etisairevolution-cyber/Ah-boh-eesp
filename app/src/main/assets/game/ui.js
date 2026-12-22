@@ -44,6 +44,10 @@ export class UiController {
       left: false,
       right: false,
       sprint: false,
+      autoSprint: false,
+      analogX: 0,
+      analogY: 0,
+      analogMag: 0,
       jump: false,
       climb: false,
       descend: false,
@@ -51,6 +55,7 @@ export class UiController {
       invertPitch: false
     };
     this.sprintToggle = false;
+    this.inVehicleMode = false;
     this.cameraDragDelta = { x: 0, y: 0 };
     this._activeCleanups = [];
 
@@ -86,8 +91,8 @@ export class UiController {
     this.promptBtn = document.getElementById('interact-prompt');
     this.promptLabel = document.getElementById('interact-label');
 
-    this.dpadFoot = document.getElementById('dpad-foot');
-    this.steerCar = document.getElementById('steer-car');
+    this.analogStickEl = document.getElementById('analog-stick');
+    this.analogKnobEl = document.getElementById('analog-knob');
     this.footActions = document.getElementById('foot-actions');
     this.carPedals = document.getElementById('car-pedals');
     this.aircraftPedals = document.getElementById('aircraft-pedals');
@@ -122,6 +127,10 @@ export class UiController {
   releaseAllTouchInputs() {
     for (const fn of this._activeCleanups) fn();
     this.input.fire = false;
+    this.input.analogX = 0;
+    this.input.analogY = 0;
+    this.input.analogMag = 0;
+    this.input.autoSprint = false;
   }
 
   _bindModalAndPrompt() {
@@ -233,6 +242,89 @@ export class UiController {
 
     window.addEventListener('blur', () => this.releaseAllTouchInputs());
     document.querySelectorAll('[data-key]').forEach(el => bindHoldKey(el, el.getAttribute('data-key')));
+
+    // Fixed Bottom-Left Analog Stick (multi-touch isolated via pointerId)
+    if (this.analogStickEl && this.analogKnobEl) {
+      let stickPointerId = null;
+      let wasAutoSprint = false;
+      const maxRadius = 46;
+      const deadzone = 0.12;
+      const sprintEdge = 0.85;
+
+      const resetStick = () => {
+        stickPointerId = null;
+        wasAutoSprint = false;
+        this.input.analogX = 0;
+        this.input.analogY = 0;
+        this.input.analogMag = 0;
+        this.input.autoSprint = false;
+        this.analogKnobEl.style.transform = 'translate3d(0px, 0px, 0px)';
+        this.analogStickEl.classList.remove('active', 'sprinting');
+      };
+
+      const updateStickFromEvent = (e) => {
+        const rect = this.analogStickEl.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        let dx = e.clientX - cx;
+        let dy = e.clientY - cy;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxRadius) {
+          const s = maxRadius / dist;
+          dx *= s;
+          dy *= s;
+        }
+        this.analogKnobEl.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0px)`;
+
+        const rawMag = Math.min(1, dist / maxRadius);
+        if (rawMag <= deadzone) {
+          this.input.analogX = 0;
+          this.input.analogY = 0;
+          this.input.analogMag = 0;
+          this.input.autoSprint = false;
+          wasAutoSprint = false;
+          this.analogStickEl.classList.remove('sprinting');
+          return;
+        }
+        const scaledMag = (rawMag - deadzone) / (1 - deadzone);
+        const dirX = dx / (Math.min(dist, maxRadius) || 1);
+        const dirY = -dy / (Math.min(dist, maxRadius) || 1); // Up = +1
+        this.input.analogX = dirX * scaledMag;
+        this.input.analogY = dirY * scaledMag;
+        this.input.analogMag = scaledMag;
+
+        const shouldAutoSprint = !this.inVehicleMode && rawMag >= sprintEdge;
+        this.input.autoSprint = shouldAutoSprint;
+        this.analogStickEl.classList.toggle('sprinting', shouldAutoSprint);
+        if (shouldAutoSprint && !wasAutoSprint) {
+          this.vibrate(10);
+        }
+        wasAutoSprint = shouldAutoSprint;
+      };
+
+      this.analogStickEl.addEventListener('pointerdown', (e) => {
+        if (stickPointerId !== null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.game.sound.unlock();
+        stickPointerId = e.pointerId;
+        try { this.analogStickEl.setPointerCapture?.(e.pointerId); } catch (_) {}
+        this.analogStickEl.classList.add('active');
+        updateStickFromEvent(e);
+      });
+      this.analogStickEl.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== stickPointerId) return;
+        e.preventDefault();
+        updateStickFromEvent(e);
+      });
+      const endStick = (e) => {
+        if (e.pointerId === stickPointerId) resetStick();
+      };
+      this.analogStickEl.addEventListener('pointerup', endStick);
+      this.analogStickEl.addEventListener('pointercancel', endStick);
+      this.analogStickEl.addEventListener('lostpointercapture', endStick);
+      this._activeCleanups.push(resetStick);
+    }
 
     const sprintBtn = document.getElementById('btn-sprint-toggle');
     sprintBtn.addEventListener('pointerdown', (e) => {
@@ -357,9 +449,20 @@ export class UiController {
     return { dx, dy };
   }
 
+  consumeLookDelta() {
+    return this.consumeCameraDelta();
+  }
+
   setDrivingMode(inCar, isAircraft = false) {
-    this.dpadFoot.style.display = inCar ? 'none' : 'grid';
-    this.steerCar.style.display = inCar ? 'flex' : 'none';
+    this.inVehicleMode = Boolean(inCar);
+    if (this.analogStickEl) {
+      this.analogStickEl.style.display = 'block';
+      this.analogStickEl.classList.toggle('vehicle-mode', this.inVehicleMode);
+      if (this.inVehicleMode) {
+        this.analogStickEl.classList.remove('sprinting');
+        this.input.autoSprint = false;
+      }
+    }
     this.footActions.style.display = inCar ? 'none' : 'flex';
     this.carPedals.style.display = (inCar && !isAircraft) ? 'flex' : 'none';
     if (this.aircraftPedals) this.aircraftPedals.style.display = (inCar && isAircraft) ? 'flex' : 'none';
