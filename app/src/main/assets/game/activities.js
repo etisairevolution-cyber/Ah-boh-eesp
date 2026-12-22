@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getTerrainHeight } from './world.js';
+import { SEA_LEVEL } from './world_flora.js';
 
 // Island Activities, 3 Checkpoint Races (#189), 20 Hidden Collectibles (#194),
 // Dynamic Street Events (#193), Interactive Incoming Phone Calls (#196),
@@ -27,11 +28,11 @@ export const RACES_CATALOG = [
     prize: 550,
     startX: -46, startZ: -1052,
     checkpoints: [
-      { x: 85, y: 0.2, z: -1040 },
-      { x: 340, y: 0.2, z: -860 },
-      { x: 590, y: 0.2, z: -480 },
-      { x: 740, y: 0.2, z: 120 },
-      { x: 660, y: 0.2, z: 540 }
+      { x: 192, y: 0.2, z: -1189 },
+      { x: 738, y: 0.2, z: -1107 },
+      { x: 1277, y: 0.2, z: -687 },
+      { x: 1491, y: 0.2, z: 146 },
+      { x: 1023, y: 0.2, z: 775 }
     ]
   },
   {
@@ -171,7 +172,10 @@ export class ActivitiesController {
     const ringGeo = new THREE.TorusGeometry(3.2, 0.22, 8, 24);
     const ringMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
     for (const r of RACES_CATALOG) {
-      const y = this.game.world.getSurfaceHeight(r.startX, r.startZ) + 2.2;
+      const baseH = r.mode === 'barca'
+        ? Math.max(SEA_LEVEL, this.game.world.getSurfaceHeight(r.startX, r.startZ))
+        : this.game.world.getSurfaceHeight(r.startX, r.startZ);
+      const y = baseH + 2.2;
       const m = new THREE.Mesh(ringGeo, ringMat);
       m.position.set(r.startX, y, r.startZ);
       this.group.add(m);
@@ -196,7 +200,11 @@ export class ActivitiesController {
       new THREE.TorusGeometry(race.mode === 'aereo' ? 9.5 : 5.2, 0.45, 10, 28),
       new THREE.MeshBasicMaterial({ color: 0xfacc15 })
     );
-    const cy = race.mode === 'aereo' ? cp.y : (this.game.world.getSurfaceHeight(cp.x, cp.z) + 2.8);
+    const cy = race.mode === 'aereo'
+      ? cp.y
+      : (race.mode === 'barca'
+        ? Math.max(SEA_LEVEL, this.game.world.getSurfaceHeight(cp.x, cp.z)) + 2.6
+        : this.game.world.getSurfaceHeight(cp.x, cp.z) + 2.8);
     this.raceRingMesh.position.set(cp.x, cy, cp.z);
     this.group.add(this.raceRingMesh);
 
@@ -234,7 +242,11 @@ export class ActivitiesController {
     }
 
     const cp = ar.race.checkpoints[ar.cpIdx];
-    const cy = ar.race.mode === 'aereo' ? cp.y : (this.game.world.getSurfaceHeight(cp.x, cp.z) + 2.8);
+    const cy = ar.race.mode === 'aereo'
+      ? cp.y
+      : (ar.race.mode === 'barca'
+        ? Math.max(SEA_LEVEL, this.game.world.getSurfaceHeight(cp.x, cp.z)) + 2.6
+        : this.game.world.getSurfaceHeight(cp.x, cp.z) + 2.8);
     this.raceRingMesh.position.set(cp.x, cy, cp.z);
     this.game.setGpsTarget(cp.x, cp.z, `${ar.race.name} (CP ${ar.cpIdx + 1}/${ar.race.checkpoints.length})`);
     this.game.ui.showToast(`Checkpoint ${ar.cpIdx}/${ar.race.checkpoints.length}!`);

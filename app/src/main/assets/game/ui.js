@@ -851,15 +851,19 @@ export class UiController {
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 2.2;
     for (const c of Object.values(CITY_DEFS)) {
-      const minX = c.avesX[0], maxX = c.avesX[c.avesX.length - 1];
-      const minZ = c.avesZ[0], maxZ = c.avesZ[c.avesZ.length - 1];
-      for (const ax of c.avesX) {
+      if (!c || !Array.isArray(c.gridIndices) || c.gridIndices.length === 0) continue;
+      const step = c.spacing || 66;
+      const halfSpan = c.gridIndices[c.gridIndices.length - 1] * step;
+      const minX = c.centerX - halfSpan, maxX = c.centerX + halfSpan;
+      const minZ = c.centerZ - halfSpan, maxZ = c.centerZ + halfSpan;
+      for (const gi of c.gridIndices) {
+        const ax = c.centerX + gi * step;
         ctx.beginPath();
         ctx.moveTo((ax - px) * scale, (minZ - pz) * scale);
         ctx.lineTo((ax - px) * scale, (maxZ - pz) * scale);
         ctx.stroke();
-      }
-      for (const az of c.avesZ) {
+
+        const az = c.centerZ + gi * step;
         ctx.beginPath();
         ctx.moveTo((minX - px) * scale, (az - pz) * scale);
         ctx.lineTo((maxX - px) * scale, (az - pz) * scale);

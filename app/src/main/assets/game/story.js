@@ -136,7 +136,7 @@ export const STORY_MISSIONS = [
     rewardCash: 450, rewardRep: 3, nextMission: 'M2.3', timeLimit: 90,
     steps: [
       { id: 'board_boat', label: 'Sali su un Motoscafo Costiero ormeggiato al molo', gps: { x: -46, z: -1046, name: 'Motoscafo Costiero (Molo)' } },
-      { id: 'hit_5_buoys', label: 'Attraversa in sequenza le 5 boe luminose al largo (90s)', gps: { x: 85, z: -1085, name: 'Boa 1/5 — Scogli Valverde' } },
+      { id: 'hit_5_buoys', label: 'Attraversa in sequenza le 5 boe luminose al largo (90s)', gps: { x: 40, z: -1131, name: 'Boa 1/5 — Scogli Valverde' } },
       { id: 'dock_boat', label: 'Riporta il motoscafo al pontile rallentando sotto 12 km/h', gps: { x: -46, z: -1042, name: 'Pontile Lido Valverde' } }
     ]
   },
@@ -145,7 +145,7 @@ export const STORY_MISSIONS = [
     summary: 'Raggiungi la boa gialla, immergiti (profondità > 2.2) per recuperare la Valigetta e consegnala a Marco.',
     rewardCash: 600, rewardRep: 3, nextMission: 'M3.1', unlockChapter: 3,
     steps: [
-      { id: 'dive_briefcase', label: 'Raggiungi la boa gialla nella baia e immergiti per la Valigetta', gps: { x: -135, z: -1055, name: 'Boa Gialla — Relitto Sommerso' } },
+      { id: 'dive_briefcase', label: 'Raggiungi la boa gialla nella baia e immergiti per la Valigetta', gps: { x: -253, z: -1132, name: 'Boa Gialla — Relitto Sommerso' } },
       { id: 'deliver_briefcase', label: 'Consegna la Valigetta Sigillata a Marco Bellini', gps: { x: -24, z: -962, name: 'Marco Bellini (Bar Valverde)' } }
     ]
   },
@@ -326,12 +326,16 @@ export class StoryCampaignController {
     this.hudStepEl = typeof document !== 'undefined' ? document.getElementById('story-hud-step') : null;
     this.hudTimerEl = typeof document !== 'undefined' ? document.getElementById('story-hud-timer') : null;
     this.hudGpsBtn = typeof document !== 'undefined' ? document.getElementById('story-hud-gps') : null;
+    this.hudSkipBtn = typeof document !== 'undefined' ? document.getElementById('story-hud-skip') : null;
     this.subEl = typeof document !== 'undefined' ? document.getElementById('story-subtitles') : null;
     this.creditsEl = typeof document !== 'undefined' ? document.getElementById('story-credits-overlay') : null;
     this.creditsSkipBtn = typeof document !== 'undefined' ? document.getElementById('btn-skip-credits') : null;
 
     if (this.hudGpsBtn) {
       this.hudGpsBtn.addEventListener('click', () => this.setGpsToCurrentObjective(true));
+    }
+    if (this.hudSkipBtn) {
+      this.hudSkipBtn.addEventListener('click', () => this.skipCurrentMission());
     }
     if (this.creditsSkipBtn) {
       this.creditsSkipBtn.addEventListener('click', () => this.hideCredits());
@@ -565,13 +569,13 @@ export class StoryCampaignController {
     this.group.add(beacon);
     this.missionEntities.beacon = beacon;
 
-    // 2. 5 Luminous sea buoys for M2.2 ("Rotta tra gli Scogli")
+    // 2. 5 Luminous sea buoys for M2.2 ("Rotta tra gli Scogli") — strictly verified open sea (sd +95..+155)
     const buoyCoords = [
-      { x: 85, z: -1085 },
-      { x: 260, z: -1020 },
-      { x: 485, z: -840 },
-      { x: 635, z: -560 },
-      { x: 290, z: -1090 }
+      { x: 40, z: -1131 },
+      { x: 256, z: -1206 },
+      { x: 494, z: -1200 },
+      { x: 300, z: -1258 },
+      { x: -24, z: -1178 }
     ];
     const buoyGeo = new THREE.CylinderGeometry(1.4, 1.8, 3.6, 10);
     const buoyMat = getBasicMaterial('#38bdf8');
@@ -591,12 +595,12 @@ export class StoryCampaignController {
       this.missionEntities.buoys.push({ x: bc.x, z: bc.z, mesh: g, hit: false });
     }
 
-    // 3. M2.3 Yellow dive buoy + submerged briefcase
+    // 3. M2.3 Yellow dive buoy + submerged briefcase (verified deep open sea off Lido Valverde, sd +95)
     const diveBuoy = new THREE.Mesh(
       new THREE.SphereGeometry(1.5, 10, 8),
       getBasicMaterial('#facc15')
     );
-    diveBuoy.position.set(-135, SEA_LEVEL + 0.6, -1055);
+    diveBuoy.position.set(-253, SEA_LEVEL + 0.6, -1132);
     diveBuoy.visible = false;
     this.group.add(diveBuoy);
     this.missionEntities.diveBuoy = diveBuoy;
@@ -605,7 +609,7 @@ export class StoryCampaignController {
       new THREE.BoxGeometry(1.1, 0.75, 0.35),
       getLambertMaterial('#f59e0b')
     );
-    briefcase.position.set(-135, SEA_LEVEL - 2.9, -1055);
+    briefcase.position.set(-253, SEA_LEVEL - 2.9, -1132);
     briefcase.visible = false;
     this.group.add(briefcase);
     this.missionEntities.briefcase = briefcase;
@@ -627,12 +631,12 @@ export class StoryCampaignController {
       this.missionEntities.skyRings.push({ ...sc, mesh: m, hit: false });
     }
 
-    // 5. M4.2 Criminal Offshore Decoder Buoy near Valverde rocks
+    // 5. M4.2 Criminal Offshore Decoder Buoy near Valverde open sea (sd +120)
     const decBuoy = new THREE.Mesh(
       new THREE.CylinderGeometry(1.6, 1.6, 4.0, 10),
       getBasicMaterial('#ef4444')
     );
-    decBuoy.position.set(140, SEA_LEVEL + 1.0, -1080);
+    decBuoy.position.set(234, SEA_LEVEL + 1.0, -1210);
     decBuoy.visible = false;
     this.group.add(decBuoy);
     this.missionEntities.decoderBuoy = decBuoy;
@@ -742,13 +746,25 @@ export class StoryCampaignController {
       }
     }
 
-    // Position mission beacon at active outdoor GPS point
-    const gps = this.getActiveStepGps();
-    if (gps && me.beacon && !this.game.interiors?.isIndoors?.()) {
-      const by = getSurfaceHeight(gps.x, gps.z);
-      me.beacon.position.set(gps.x, by + 12, gps.z);
-      me.beacon.visible = true;
+    // Position mission beacon at active outdoor GPS point (floating on water if offshore)
+    this._syncBeaconToActiveGps();
+  }
+
+  _syncBeaconToActiveGps() {
+    const beacon = this.missionEntities.beacon;
+    if (!beacon) return;
+    if (this.isPausedForFreeRoam() || this.game.interiors?.isIndoors?.()) {
+      beacon.visible = false;
+      return;
     }
+    const gps = this.getActiveStepGps();
+    if (!gps) {
+      beacon.visible = false;
+      return;
+    }
+    const by = Math.max(SEA_LEVEL, getSurfaceHeight(gps.x, gps.z));
+    beacon.position.set(gps.x, by + 12, gps.z);
+    beacon.visible = true;
   }
 
   _spawnZeccaVaultRaiders() {
@@ -791,7 +807,7 @@ export class StoryCampaignController {
     if (m.id === 'M4.2') {
       if (faction === 'criminal') {
         return step.id === 'air_exchange_go'
-          ? { x: 140, z: -1080, name: 'Scogli Valverde (Idrovolante)' }
+          ? { x: 234, z: -1210, name: 'Scogli Valverde (Idrovolante)' }
           : { x: -60, z: 520, name: 'Pista Aeroporto (Rientro)' };
       }
       return step.id === 'air_exchange_go'
@@ -827,6 +843,66 @@ export class StoryCampaignController {
     this.setGpsToCurrentObjective(false);
     this.game.ui?.showToast(`Checkpoint ricaricato: ${m.id} — ${m.title}`);
     this.game.syncCloudNow?.();
+  }
+
+  // 1-Tap Instant Skip to next mission (zero cash/REP reward; preserves M3.2 faction choice!)
+  skipCurrentMission() {
+    if (this.isPausedForFreeRoam()) return false;
+    const m = this.getCurrentMission();
+    if (!m) return false;
+
+    // Preserve player's Legal vs Criminal choice at the Chapter 3 fork (M3.2)
+    if (m.id === 'M3.2' && !this.st.storyChoice) {
+      this._markMet('isp_conti');
+      this._markMet('lorenzo_valli');
+      this.game.ui?.showToast('Scegli prima la tua fazione per proseguire la storia!');
+      this.openFactionChoiceModal();
+      return 'faction_modal';
+    }
+
+    // Dismiss any pending incoming story call banner
+    const callBanner = typeof document !== 'undefined' ? document.getElementById('incoming-call-banner') : null;
+    if (callBanner) callBanner.classList.remove('open');
+    this._callQueued = false;
+
+    // Advance structural progression without awarding cash or REP
+    if (!this.st.completedMissions.includes(m.id)) {
+      this.st.completedMissions.push(m.id);
+    }
+    if (m.grantsFlightLicense) this.st.flightLicense = true;
+    if (m.unlockChapter) this.st.currentChapter = Math.max(this.st.currentChapter, m.unlockChapter);
+    this.st.missionTimer = 0;
+
+    // Clear mission-induced wanted spike cleanly
+    if (m.id === 'M3.3' || m.id === 'M5.2' || m.id === 'M5.3') {
+      this.game.state.wantedLevel = 0;
+    }
+
+    this.game.sound?.playPhoneClick?.();
+
+    if (m.isFinale) {
+      this._triggerEnding(this.getEffectiveFaction(), true);
+      return true;
+    }
+
+    this.st.currentMissionId = m.nextMission;
+    this.st.currentStepIndex = 0;
+    const nextM = this.getCurrentMission();
+    if (nextM) {
+      this.st.currentChapter = nextM.chapter;
+      this.st.missionTimer = nextM.timeLimit || 0;
+    }
+
+    this._syncMissionObjects();
+    this.setGpsToCurrentObjective(false);
+    this._refreshHud(true);
+    this.game.syncCloudNow?.();
+    this.game.ui?.showToast(
+      nextM
+        ? `Missione ${m.id} saltata → ${nextM.id}: ${nextM.title}`
+        : `Missione ${m.id} saltata!`
+    );
+    return true;
   }
 
   // ============================================================================
@@ -1124,7 +1200,7 @@ export class StoryCampaignController {
     this.game.syncCloudNow?.();
   }
 
-  _triggerEnding(faction) {
+  _triggerEnding(faction, skipped = false) {
     const s = this.game.state;
     const isLegal = faction === 'legal';
     this.st.endingUnlocked = isLegal ? 'hero_of_island' : 'king_of_vault';
@@ -1134,27 +1210,32 @@ export class StoryCampaignController {
     this.st.missionTimer = 0;
     this._hideAllMissionEntities();
 
-    if (isLegal) {
-      // Finale A — "Eroe dell'Isola": +€5.000 already awarded + Free P20 Penthouse with garage!
-      if (!Array.isArray(s.ownedProperties)) s.ownedProperties = ['starter_studio_periferia'];
-      if (!s.ownedProperties.includes('tower_p20')) s.ownedProperties.push('tower_p20');
-      s.wantedLevel = 0;
-    } else {
-      // Finale B — "Re del Caveau": +€8.000 already awarded + Free Coastal Private Jet in personal garage/hangar!
-      if (!Array.isArray(s.garageVehicles)) s.garageVehicles = [];
-      if (!s.garageVehicles.some(v => v.type === 'jet')) {
-        s.garageVehicles.push({ type: 'jet', name: 'Jet Privato Coastal (Re del Caveau)', color: 0xfacc15 });
+    if (!skipped) {
+      if (isLegal) {
+        // Finale A — "Eroe dell'Isola": +€5.000 already awarded + Free P20 Penthouse with garage!
+        if (!Array.isArray(s.ownedProperties)) s.ownedProperties = ['starter_studio_periferia'];
+        if (!s.ownedProperties.includes('tower_p20')) s.ownedProperties.push('tower_p20');
+      } else {
+        // Finale B — "Re del Caveau": +€8.000 already awarded + Free Coastal Private Jet in personal garage/hangar!
+        if (!Array.isArray(s.garageVehicles)) s.garageVehicles = [];
+        if (!s.garageVehicles.some(v => v.type === 'jet')) {
+          s.garageVehicles.push({ type: 'jet', name: 'Jet Privato Coastal (Re del Caveau)', color: 0xfacc15 });
+        }
       }
-      s.wantedLevel = 0;
     }
+    s.wantedLevel = 0;
 
     this._refreshHud(true);
     this.game.syncCloudNow?.();
 
     const title = isLegal ? 'FINALE A — "Eroe dell\'Isola"' : 'FINALE B — "Re del Caveau"';
     const sub = isLegal
-      ? 'Clara De Santis è al sicuro! CH 1 Metropoli News 24: "Tentato colpo sventato a Lingotto!" — Attico Panoramico P20 sbloccato gratis!'
-      : 'Fuga leggendaria sopra il Mediterraneo! CH 1 Metropoli News 24: "Colpo storico alla Zecca di Stato!" — Jet Privato Coastal sbloccato nel tuo hangar!';
+      ? (skipped
+        ? 'Epilogo sbloccato: CH 1 Metropoli News 24 celebra l\'Eroe dell\'Isola! Modalità Libera Post-Storia attiva.'
+        : 'Clara De Santis è al sicuro! CH 1 Metropoli News 24: "Tentato colpo sventato a Lingotto!" — Attico Panoramico P20 sbloccato gratis!')
+      : (skipped
+        ? 'Epilogo sbloccato: CH 1 Metropoli News 24 racconta il Colpo alla Zecca! Modalità Libera Post-Storia attiva.'
+        : 'Fuga leggendaria sopra il Mediterraneo! CH 1 Metropoli News 24: "Colpo storico alla Zecca di Stato!" — Jet Privato Coastal sbloccato nel tuo hangar!');
 
     this._showNarrative('Epilogo — L\'Isola d\'Oro', sub, isLegal ? '#38bdf8' : '#f59e0b', 7.0);
 
@@ -1289,6 +1370,7 @@ export class StoryCampaignController {
             this._advanceStep();
           } else {
             this.missionEntities.buoys[this._m22BuoyIdx].mesh.visible = true;
+            this._syncBeaconToActiveGps();
             this.setGpsToCurrentObjective(false);
           }
         }
@@ -1300,7 +1382,7 @@ export class StoryCampaignController {
       }
     } else if (m.id === 'M2.3' && step.id === 'dive_briefcase') {
       const depth = SEA_LEVEL - py;
-      if (Math.hypot(px - (-135), pz - (-1055)) < 11 && (this.game.isUnderwater || depth > 2.0)) {
+      if (Math.hypot(px - (-253), pz - (-1132)) < 13 && (this.game.isUnderwater || depth > 2.0)) {
         this.game.sound?.playCollectible?.();
         this._showNarrative('Sistema', 'Valigetta Sigillata recuperata! Torna da Marco Bellini al Bar di Valverde.', '#f59e0b', 4.5);
         this._advanceStep();
@@ -1323,6 +1405,7 @@ export class StoryCampaignController {
             this._advanceStep();
           } else {
             this.missionEntities.skyRings[this._m41RingIdx].mesh.visible = true;
+            this._syncBeaconToActiveGps();
             this.setGpsToCurrentObjective(false);
           }
         }
@@ -1346,7 +1429,7 @@ export class StoryCampaignController {
         }
       } else {
         if (step.id === 'air_exchange_go' && pv && pv.type === 'seaplane') {
-          if (Math.hypot(px - 140, pz - (-1080)) < 26 && py < SEA_LEVEL + 4.5) {
+          if (Math.hypot(px - 234, pz - (-1210)) < 28 && py < SEA_LEVEL + 4.5) {
             this._showNarrative('Don Lorenzo Valli', 'Decodificatore recuperato sugli scogli! Rientra subito in pista!', '#ef4444', 5.0);
             this._advanceStep();
           }

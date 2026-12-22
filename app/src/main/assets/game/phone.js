@@ -152,6 +152,7 @@ export class SmartphoneController {
         <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:6px">
           ${curM ? '<button class="ui-btn secondary" id="story-btn-gps">📍 Imposta GPS Obiettivo</button>' : ''}
           ${curM && curM.id === 'M1.1' && st.currentStepIndex === 0 ? '<button class="ui-btn success" id="story-btn-call-marco">📞 Chiama Marco Bellini</button>' : ''}
+          ${curM && !st.freeRoamPause ? '<button class="ui-btn" id="story-btn-skip">⏭ Salta Missione</button>' : ''}
           ${!st.endingUnlocked ? `<button class="ui-btn ${st.freeRoamPause ? 'success' : 'secondary'}" id="story-btn-freeroam">${st.freeRoamPause ? '▶ Riprendi Campagna Storia' : '⏸ Esplorazione Libera (Pausa Missione)'}</button>` : ''}
           ${curM ? '<button class="ui-btn danger" id="story-btn-retry">🔄 Riprova Missione</button>' : ''}
         </div>
@@ -204,6 +205,18 @@ export class SmartphoneController {
 
     const retryBtn = this.bodyEl.querySelector('#story-btn-retry');
     if (retryBtn) retryBtn.onclick = () => { story?.retryCurrentMission(); this.close(); };
+
+    const skipBtn = this.bodyEl.querySelector('#story-btn-skip');
+    if (skipBtn) {
+      skipBtn.onclick = () => {
+        const res = story?.skipCurrentMission();
+        if (res === 'faction_modal') {
+          this.close();
+        } else {
+          this.render();
+        }
+      };
+    }
   }
 
   _renderGps() {
