@@ -1,13 +1,29 @@
 import * as THREE from 'three';
 import { buildFaroScene } from './faro_world.js';
+import {
+  enterDriveToBankPhase,
+  updateDriveToBank,
+  updateBankLobbyHeist,
+  handleBankLobbyInteract,
+  updateVaultBombLoot,
+  handleVaultBombLootInteract,
+  updateLootHud
+} from './faro_heist_acts.js';
+import {
+  enterShipSplitCutscene,
+  updateShipSplitCutscene,
+  updateNightAssaultCutscene,
+  updateNightArmadaEscape,
+  setNightEscapeRole,
+  handleNightEscapeFire,
+  updateSpainKareCutscene,
+  updateWakeUp2025Phase,
+  skipCurrentCutscene,
+  hidePostActOverlays
+} from './faro_post_acts.js';
 
 // ============================================================================
-// PROLOGO GIOCABILE: "IL COLPO DI NATALE A FARO (23 DICEMBRE 2016)"
-// 7 playable 3D phases on the separate winter map of Faro, with combined touch
-// machine-gun aiming (drag + magnetic assist + dedicated AGGANCIA lock button),
-// realistic ice drift physics, AGGRAPPATI helicopter extraction animation,
-// enemy helicopter damage/smoke/swerve/explosion, support ship landing, and
-// 10-year time skip (2016 -> 2026) into Nuova Vita: Metropoli.
+// PROLOGO GIOCABILE ESTESO: "IL COLPO DI NATALE A FARO (2016 → 2025)"
 // ============================================================================
 
 export class FaroPrologueController {
@@ -129,6 +145,31 @@ export class FaroPrologueController {
         this.retryCarChase();
       });
     }
+    const sceneSkipBtn = document.getElementById('btn-prologue-scene-skip');
+    if (sceneSkipBtn) {
+      sceneSkipBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        skipCurrentCutscene(this);
+      });
+    }
+    for (const role of ['pilot', 'sonia', 'victor']) {
+      const rb = document.getElementById(`btn-role-${role}`);
+      if (rb) {
+        rb.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setNightEscapeRole(this, role);
+        });
+      }
+    }
+    const bombBtn = document.getElementById('btn-prologue-bomb');
+    if (bombBtn) {
+      bombBtn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        handleNightEscapeFire(this);
+      });
+    }
   }
 
   start(isReplay = false) {
@@ -175,7 +216,14 @@ export class FaroPrologueController {
     this.gunPitch = 0;
     this.gunFireCd = 0;
     this.lockedTarget = null;
-    this.lockHoldTimer = 0;
+    this.totalLootEuro = 0;
+    this.markedCash = 0;
+    this.markedCollected = 0;
+    this.stacksCollected = 0;
+    this.lobbyStage = 'intimidate';
+    this.activeRole = 'pilot';
+    this.escapeProgress = 0;
+    this._lootDeltaTimer = 0;
 
     // Hide standard Metropoli HUD during Prologue, show Faro Prologue HUD
     const mainHud = document.getElementById('hud');
@@ -186,26 +234,27 @@ export class FaroPrologueController {
     if (this.reticleEl) this.reticleEl.style.display = 'none';
     if (this.vehWrapEl) this.vehWrapEl.style.display = 'none';
     if (this.retryWrapEl) this.retryWrapEl.classList.remove('active');
+    hidePostActOverlays();
+    updateLootHud(this);
 
-    // Set foot controls visible for tunnel/bank exploration
-    this._setControlsMode('foot');
+    this._setControlsMode('cinematic');
 
     // Show cinematic opening title card
     this._showTitleCard(
       '23 DICEMBRE 2016 • CITTÀ DI FARO',
-      'Prologo — Il Colpo di Natale • Oltre il mare, dieci anni prima di Metropoli'
+      'Prologo — Il Colpo di Natale • Guida verso la Banca di Faro nella bufera'
     );
     this._speakAndSub(
       'Narratore',
-      '23 dicembre 2016, Città di Faro. Una bufera di neve paralizza le strade, ma nel tunnel sotto la Banca di Faro il colpo sta per iniziare.',
+      '23 dicembre 2016, Città di Faro. Una bufera di neve paralizza le strade: sei al volante verso la Banca di Faro per il colpo più grande della vostra vita.',
       '#f59e0b',
       5.5
     );
-    this._setObjective('FASE 1/7 • TUNNEL & BANCA DI FARO', 'Avanza nel tunnel sotterraneo fino al portellone del caveau.');
+    this._setObjective('ATTO 1 • AVVICINAMENTO ALLA BANCA', 'Preparati a guidare sulle strade innevate di Faro...');
   }
 
   _setControlsMode(mode) {
-    // mode: 'foot' | 'gunner' | 'cinematic'
+    // mode: 'foot' | 'drive' | 'heli_pilot' | 'gunner' | 'cinematic'
     const stick = document.getElementById('analog-stick');
     const footAct = document.getElementById('foot-actions');
     const carPed = document.getElementById('car-pedals');
@@ -235,6 +284,38 @@ export class FaroPrologueController {
       if (btnSprint) btnSprint.style.display = 'flex';
       if (btnReload) btnReload.style.display = 'none';
       if (btnJump) btnJump.style.display = 'none';
+      if (this.lockBtn) this.lockBtn.style.display = 'none';
+      if (this.reticleEl) this.reticleEl.style.display = 'none';
+    } else if (mode === 'drive') {
+      if (stick) {
+        stick.style.display = 'block';
+        stick.classList.add('vehicle-mode');
+      }
+      if (this.game.ui) this.game.ui.inVehicleMode = true;
+      if (footAct) footAct.style.display = 'none';
+      if (carPed) {
+        carPed.style.display = 'flex';
+        for (const id of ['btn-radio', 'btn-siren', 'btn-car-exit', 'btn-drift']) {
+          const b = document.getElementById(id);
+          if (b) b.style.display = 'none';
+        }
+      }
+      if (this.lockBtn) this.lockBtn.style.display = 'none';
+      if (this.reticleEl) this.reticleEl.style.display = 'none';
+    } else if (mode === 'heli_pilot') {
+      if (stick) {
+        stick.style.display = 'block';
+        stick.classList.add('vehicle-mode');
+      }
+      if (this.game.ui) this.game.ui.inVehicleMode = true;
+      if (footAct) footAct.style.display = 'none';
+      if (airPed) {
+        airPed.style.display = 'flex';
+        for (const id of ['btn-air-radio', 'btn-jet-exit']) {
+          const b = document.getElementById(id);
+          if (b) b.style.display = 'none';
+        }
+      }
       if (this.lockBtn) this.lockBtn.style.display = 'none';
       if (this.reticleEl) this.reticleEl.style.display = 'none';
     } else if (mode === 'gunner') {
@@ -320,6 +401,14 @@ export class FaroPrologueController {
   // Handle USA / Interact tap during on-foot phases
   handleInteract() {
     if (!this.active || !this.world) return false;
+    if (this.phase === 'bank_lobby_heist') {
+      handleBankLobbyInteract(this, false);
+      return true;
+    }
+    if (this.phase === 'vault_bomb_loot') {
+      handleVaultBombLootInteract(this);
+      return true;
+    }
     if (this.phase === 'tunnel_vault') {
       if (!this.vaultBlown && Math.hypot(this.px, this.pz - (-9.5)) < 4.8) {
         this.vaultBlown = true;
@@ -327,17 +416,8 @@ export class FaroPrologueController {
         this.world.blastFlash.visible = true;
         this.game.sound?.playCrash?.(0.95);
         this.game.triggerCameraShake?.(0.45, 0.35);
-        this._speakAndSub('Dante', 'BUM! Portellone aperto! Raccogli subito i 3 borsoni di contanti!', '#f59e0b', 4.5);
-        this._setObjective('FASE 2/7 • CAVEAU BANCA DI FARO', 'Raccogli i 3 borsoni di contanti nel caveau (0/3).');
+        this._speakAndSub('Dante', 'BUM! Portellone aperto! Raccogli subito i borsoni di contanti!', '#f59e0b', 4.5);
         return true;
-      }
-      if (this.vaultBlown && this.bagsCollected < 3) {
-        for (const b of this.world.cashBags) {
-          if (!b.collected && Math.hypot(this.px - b.x, this.pz - b.z) < 3.4) {
-            this._collectBag(b);
-            return true;
-          }
-        }
       }
     } else if (this.phase === 'shootout_viktor') {
       if (this.viktorShot && !this.viktorLoaded && Math.hypot(this.px - this.world.viktorRig.root.position.x, this.pz - this.world.viktorRig.root.position.z) < 4.5) {
@@ -378,6 +458,16 @@ export class FaroPrologueController {
   // Handle SPARA button tap/hold
   handleFire() {
     if (!this.active || !this.world || this.gunFireCd > 0) return false;
+    if (this.phase === 'bank_lobby_heist') {
+      this.gunFireCd = 0.28;
+      this.game.sound?.playGunshot?.('pistol');
+      handleBankLobbyInteract(this, true);
+      return true;
+    }
+    if (this.phase === 'night_armada_escape') {
+      handleNightEscapeFire(this);
+      return true;
+    }
     if (this.phase === 'shootout_viktor') {
       this.gunFireCd = 0.13;
       this.game.sound?.playGunshot?.('smg');
@@ -444,6 +534,17 @@ export class FaroPrologueController {
         if (!eh.active || eh.state === 'crashing' || eh.state === 'exploded') continue;
         const d = camPos.distanceTo(eh.heli.root.position);
         if (d < bestDist) { bestDist = d; best = eh; }
+      }
+    } else if (this.phase === 'night_armada_escape' && this.activeRole === 'sonia') {
+      for (const nh of this.world.nightArmada.nightHelis) {
+        if (nh.state !== 'pursuit') continue;
+        const d = camPos.distanceTo(nh.heli.root.position);
+        if (d < bestDist) { bestDist = d; best = nh; }
+      }
+      for (const fj of this.world.nightArmada.fighterJets) {
+        if (fj.state !== 'swoop') continue;
+        const d = camPos.distanceTo(fj.jet.root.position);
+        if (d < bestDist) { bestDist = d; best = { heli: { root: fj.jet.root }, state: 'pursuit' }; }
       }
     }
 
@@ -845,6 +946,9 @@ export class FaroPrologueController {
     if (this.lockBtn) this.lockBtn.style.display = 'none';
     if (this.reticleEl) this.reticleEl.style.display = 'none';
     if (this.retryWrapEl) this.retryWrapEl.classList.remove('active');
+    hidePostActOverlays();
+    const lootPill = document.getElementById('prologue-loot-pill');
+    if (lootPill) lootPill.style.display = 'none';
     const sub = document.getElementById('prologue-subtitle');
     if (sub) sub.style.display = 'none';
     const hint = document.getElementById('prologue-interact-hint');
@@ -856,10 +960,14 @@ export class FaroPrologueController {
       this.world = null;
     }
 
-    // Restore Metropoli 2026 HUD & Controls cleanly
+    // Restore Metropoli 2025 HUD & Controls cleanly
     const mainHud = document.getElementById('hud');
     if (mainHud) mainHud.style.visibility = 'visible';
-    const clearIds = ['analog-stick', 'foot-actions', 'car-pedals', 'aircraft-pedals', 'speedo', 'btn-interact', 'btn-fire', 'btn-sprint-toggle', 'btn-reload'];
+    const clearIds = [
+      'analog-stick', 'foot-actions', 'car-pedals', 'aircraft-pedals', 'speedo',
+      'btn-interact', 'btn-fire', 'btn-sprint-toggle', 'btn-reload',
+      'btn-radio', 'btn-siren', 'btn-car-exit', 'btn-drift', 'btn-air-radio', 'btn-jet-exit'
+    ];
     for (const id of clearIds) {
       const el = document.getElementById(id);
       if (el) el.style.display = '';
@@ -889,10 +997,10 @@ export class FaroPrologueController {
 
     this.game.ui?.showToast(
       skipped
-        ? 'Prologo di Faro saltato → Benvenuto a Metropoli (2026)!'
+        ? 'Prologo di Faro saltato → Benvenuto a Metropoli (2025)!'
         : (this.isReplay
           ? 'Replay del Colpo di Natale a Faro (2016) completato!'
-          : '2026 • Isola di Metropoli — Capitolo 1 avviato!')
+          : '2025 • Ti sei svegliato a Metropoli — Capitolo 1 avviato!')
     );
   }
 
@@ -956,6 +1064,12 @@ export class FaroPrologueController {
     // Phase-specific logic
     if (this.phase === 'intro_card') {
       this._updateIntroCard(dt);
+    } else if (this.phase === 'drive_to_bank') {
+      updateDriveToBank(this, dt);
+    } else if (this.phase === 'bank_lobby_heist') {
+      updateBankLobbyHeist(this, dt);
+    } else if (this.phase === 'vault_bomb_loot') {
+      updateVaultBombLoot(this, dt);
     } else if (this.phase === 'tunnel_vault') {
       this._updateTunnelVault(dt);
     } else if (this.phase === 'shootout_viktor') {
@@ -970,6 +1084,16 @@ export class FaroPrologueController {
       this._updateAerialChase(dt);
     } else if (this.phase === 'ship_landing') {
       this._updateShipLanding(dt);
+    } else if (this.phase === 'ship_split_cutscene') {
+      updateShipSplitCutscene(this, dt);
+    } else if (this.phase === 'night_assault_cutscene') {
+      updateNightAssaultCutscene(this, dt);
+    } else if (this.phase === 'night_armada_escape') {
+      updateNightArmadaEscape(this, dt);
+    } else if (this.phase === 'spain_kare_cutscene') {
+      updateSpainKareCutscene(this, dt);
+    } else if (this.phase === 'wakeup_2025') {
+      updateWakeUp2025Phase(this, dt);
     } else if (this.phase === 'time_skip_2026') {
       if (this.phaseTime >= 4.2) {
         this.finishPrologue(false);
@@ -977,8 +1101,10 @@ export class FaroPrologueController {
       }
     }
 
-    // Update blizzard snowfall around camera
-    this.world.updateSnow(dt, this.game.camera.position);
+    // Update blizzard snowfall only during winter Faro & ocean phases (never in Spain or 2025 Bedroom!)
+    if (this.phase !== 'spain_kare_cutscene' && this.phase !== 'wakeup_2025') {
+      this.world.updateSnow(dt, this.game.camera.position);
+    }
 
     // Update Prologue HUD health bar
     if (this.hpFillEl) this.hpFillEl.style.width = `${Math.max(0, Math.min(100, Math.round(this.playerHp)))}%`;
@@ -988,13 +1114,12 @@ export class FaroPrologueController {
   }
 
   _updateIntroCard(dt) {
-    // Slow dramatic camera push inside the rock tunnel toward the Vault
-    this.game.camera.position.set(Math.sin(this.phaseTime * 0.5) * 0.6, 2.0, -31 + this.phaseTime * 1.4);
-    this.game.camera.lookAt(0, 1.5, -10);
-    if (this.phaseTime >= 3.2) {
+    // Sweeping establishing shot over snowy Corso di Natale toward Banca di Faro
+    this.game.camera.position.set(58 + Math.sin(this.phaseTime * 0.4) * 6, 9.5 - this.phaseTime * 0.8, 126 - this.phaseTime * 3.5);
+    this.game.camera.lookAt(0, 3.0, 20);
+    if (this.phaseTime >= 3.0) {
       this._hideTitleCard();
-      this.phase = 'tunnel_vault';
-      this.phaseTime = 0;
+      enterDriveToBankPhase(this);
     }
   }
 
@@ -1026,20 +1151,32 @@ export class FaroPrologueController {
       const nx = this.px + vx * speed * dt;
       const nz = this.pz + vz * speed * dt;
 
-      // Clean anti-clipping bounds inside tunnel -> vault -> bank atrium -> snowy street
+      // Clean anti-clipping bounds inside tunnel -> vault -> security corridor -> bank atrium -> snowy street
       if (nz < -16.8) {
         this.px = THREE.MathUtils.clamp(nx, -2.0, 2.0);
         this.pz = THREE.MathUtils.clamp(nz, -32.2, -16.6);
       } else if (nz < 11.2) {
         this.px = THREE.MathUtils.clamp(nx, -7.1, 7.1);
-        // Vault partition wall at z = -8 blocks passage until blown open (except doorway x in -1.7..1.7)
-        if (!this.vaultBlown && this.pz < -8.2 && nz > -8.6) {
-          this.pz = -8.6;
-        } else if (Math.abs(nz - (-8.0)) < 0.7 && Math.abs(this.px) > 1.75) {
-          // Wall sides of vault partition
-        } else {
-          this.pz = nz;
+        let nextZ = nz;
+        // Basement security door at z = -3.4 blocks going deeper until opened (and wall sides x > 1.65)
+        if (!this.world.vaultAccessDoor.open && this.pz > -3.4 && nextZ < -2.95) {
+          nextZ = -2.95;
+        } else if (Math.abs(nextZ - (-3.4)) < 0.55 && Math.abs(this.px) > 1.65) {
+          nextZ = this.pz;
         }
+        // Heavy Circular Vault Door at z = -8.0 blocks passage from BOTH sides until blown open!
+        if (!this.vaultBlown && this.pz > -8.0 && nextZ < -7.45) {
+          nextZ = -7.45;
+        } else if (!this.vaultBlown && this.pz < -8.0 && nextZ > -8.55) {
+          nextZ = -8.55;
+        } else if (Math.abs(nextZ - (-8.0)) < 0.65 && Math.abs(this.px) > 1.75) {
+          nextZ = this.pz;
+        }
+        // Keep inside bank until 100+ vault stacks are collected
+        if ((this.phase === 'bank_lobby_heist' || (this.phase === 'vault_bomb_loot' && this.stacksCollected < 100)) && nextZ > 10.2) {
+          nextZ = 10.2;
+        }
+        this.pz = nextZ;
       } else {
         this.px = THREE.MathUtils.clamp(nx, -22, 22);
         this.pz = THREE.MathUtils.clamp(nz, 11.0, 34);
@@ -1682,7 +1819,7 @@ export class FaroPrologueController {
     this.game.camera.lookAt(this.heliPos.x, this.heliPos.y + 1.2, this.heliPos.z);
 
     if (this.shipLandT >= 5.6) {
-      this._enterTimeSkipPhase();
+      enterShipSplitCutscene(this);
     }
   }
 

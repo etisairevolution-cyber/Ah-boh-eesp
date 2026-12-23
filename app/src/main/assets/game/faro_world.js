@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createHumanoidRig } from './vehicles.js';
 import { getLambertMaterial, getBasicMaterial } from './materials.js';
+import { buildFaroExtendedSets } from './faro_extras_world.js';
 
 // ============================================================================
 // FARO (23 DICEMBRE 2016) — SEPARATE 3D WINTER CITY MAP FOR THE PROLOGUE
@@ -549,29 +550,8 @@ export function buildFaroScene() {
   blastFlash.visible = false;
   bankGroup.add(blastFlash);
 
-  // 3 Collectible Cash Duffel Bags inside the Vault Chamber (z: -14..-10)
+  // Legacy cashBags array kept empty-compatible while 116 individual €100-€1,000 vaultStacks fill the Vault!
   const cashBags = [];
-  const bagGeo = trackGeo(new THREE.BoxGeometry(0.95, 0.55, 0.55));
-  const bagMat = getLambertMaterial('#15803d');
-  const bagGlowMat = getBasicMaterial('#facc15');
-  const bagCoords = [
-    { x: -3.2, z: -12.5 },
-    { x: 0.0, z: -13.6 },
-    { x: 3.2, z: -12.5 }
-  ];
-  for (const bc of bagCoords) {
-    const grp = new THREE.Group();
-    const table = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.6, 0.85, 1.1)), getLambertMaterial('#475569'));
-    table.position.y = 0.42;
-    const bag = new THREE.Mesh(bagGeo, bagMat);
-    bag.position.y = 1.12;
-    const strap = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.58, 0.58)), bagGlowMat);
-    strap.position.y = 1.12;
-    grp.add(table, bag, strap);
-    grp.position.set(bc.x, 0, bc.z);
-    bankGroup.add(grp);
-    cashBags.push({ x: bc.x, z: bc.z, bagMesh: bag, strapMesh: strap, collected: false });
-  }
 
   // Bank Atrium Marble Counters + Silent Alarm Red Lights
   const counterL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.2, 1.15, 8.5)), getLambertMaterial('#94a3b8'));
@@ -967,6 +947,18 @@ export function buildFaroScene() {
     pos.needsUpdate = true;
   }
 
+  // Extended Prologue 3D Sets (Bank Guards, Marked Bills, 116 Vault Stacks,
+  // Support Ship Crew, Massive Night Naval/Air Armada, Spain Kare House, 2025 Bedroom)
+  const extended = buildFaroExtendedSets({
+    scene,
+    bankGroup,
+    shipGroup,
+    shipPos,
+    trackGeo,
+    disposableTextures,
+    buildFaroHelicopterMesh
+  });
+
   function dispose() {
     for (const g of disposableGeos) {
       try { g.dispose(); } catch (_) {}
@@ -979,10 +971,14 @@ export function buildFaroScene() {
       try { bm.dispose(); } catch (_) {}
     }
     try { snowMat.dispose(); } catch (_) {}
+    try { extended.bedroom2025Set.clockFaceMat.dispose(); } catch (_) {}
   }
 
   return {
     scene,
+    hemi,
+    moon,
+    snowPoints,
     chaseSpline,
     shipPos,
     shipGroup,
@@ -1006,6 +1002,7 @@ export function buildFaroScene() {
     tracers,
     objectiveBeacon,
     updateSnow,
-    dispose
+    dispose,
+    ...extended
   };
 }
