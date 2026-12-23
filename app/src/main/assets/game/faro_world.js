@@ -17,31 +17,31 @@ import { getLambertMaterial, getBasicMaterial } from './materials.js';
 // ============================================================================
 
 export function buildFaroChaseSpline() {
-  // Multi-turn winter road circuit starting right outside Banca di Faro (0, 22)
-  // with wide straights, tight icy curves/hairpins for realistic snow drifting,
-  // coastal boulevard past the Lighthouse, ending at the extraction straightaway!
+  // Multi-street winter urban network starting outside Banca di Faro (0, 22):
+  // Turns through 5 distinct city avenues (Via della Banca -> Corso di Natale ->
+  // Viale dei Ponti -> Via del Porto -> Traversa del Vetro -> Lungomare di Faro)
+  // with crisp urban intersections and realistic ice drifting!
   const ctrl = [
     new THREE.Vector3(0, 0, 22),
-    new THREE.Vector3(0, 0, 72),
-    new THREE.Vector3(26, 0, 128),
-    new THREE.Vector3(96, 0, 152),
-    new THREE.Vector3(168, 0, 126),
-    new THREE.Vector3(212, 0, 62),
-    new THREE.Vector3(204, 0, -24),
-    new THREE.Vector3(158, 0, -96),
-    new THREE.Vector3(88, 0, -138),
-    new THREE.Vector3(10, 0, -158),
-    new THREE.Vector3(-84, 0, -162),
-    new THREE.Vector3(-172, 0, -132),
-    new THREE.Vector3(-228, 0, -64),
-    new THREE.Vector3(-242, 0, 32),
-    new THREE.Vector3(-206, 0, 124),
-    new THREE.Vector3(-134, 0, 196),
-    new THREE.Vector3(-34, 0, 244),
-    new THREE.Vector3(86, 0, 268),
-    new THREE.Vector3(210, 0, 276) // Extraction roadblock straightaway
+    new THREE.Vector3(0, 0, 86),      // Via della Banca
+    new THREE.Vector3(24, 0, 112),    // 90° turn onto Corso di Natale
+    new THREE.Vector3(122, 0, 112),   // Corso di Natale straight
+    new THREE.Vector3(148, 0, 134),   // Hard left onto Viale dei Ponti
+    new THREE.Vector3(148, 0, 214),   // Viale dei Ponti
+    new THREE.Vector3(124, 0, 236),   // Sharp left onto Via del Porto
+    new THREE.Vector3(-48, 0, 236),   // Via del Porto
+    new THREE.Vector3(-84, 0, 214),   // Right onto Traversa del Vetro
+    new THREE.Vector3(-88, 0, 108),   // Traversa del Vetro
+    new THREE.Vector3(-118, 0, 82),   // Left onto Viale Nord
+    new THREE.Vector3(-214, 0, 82),   // Viale Nord
+    new THREE.Vector3(-238, 0, 118),  // Sweep south onto Lungomare di Faro
+    new THREE.Vector3(-224, 0, 216),  // Coastal curve
+    new THREE.Vector3(-156, 0, 274),  // Boulevard toward Lighthouse
+    new THREE.Vector3(-24, 0, 286),
+    new THREE.Vector3(110, 0, 286),
+    new THREE.Vector3(212, 0, 284)    // Extraction roadblock straightaway
   ];
-  return new THREE.CatmullRomCurve3(ctrl, false, 'catmullrom', 0.5);
+  return new THREE.CatmullRomCurve3(ctrl, false, 'catmullrom', 0.35);
 }
 
 function makeIcyRoadTexture() {
@@ -138,7 +138,56 @@ function buildCompactCarMesh(bodyColor, isPolice = false) {
     lightR.position.set(0.32, 1.72, -0.1);
     g.add(bar, lightL, lightR);
   }
-  return { root: g, wheels, lightL, lightR };
+  return { root: g, wheels, lightL, lightR, isMoto: false };
+}
+
+function buildPoliceMotoMesh() {
+  const g = new THREE.Group();
+  const frameMat = getLambertMaterial('#0f172a');
+  const fairingMat = getLambertMaterial('#f1f5f9');
+  const accentMat = getLambertMaterial('#0284c7');
+  const wheelMat = getLambertMaterial('#111827');
+
+  // Sleek police interceptor motorcycle chassis & fairing
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.46, 1.95), frameMat);
+  chassis.position.set(0, 0.58, 0);
+  const fairing = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.54, 0.78), fairingMat);
+  fairing.position.set(0, 0.88, 0.55);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.14, 0.72), accentMat);
+  stripe.position.set(0, 0.88, 0.55);
+  const screen = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.34, 0.08), getBasicMaterial('#bae6fd', { transparent: true, opacity: 0.72 }));
+  screen.position.set(0, 1.22, 0.78);
+  screen.rotation.x = -0.45;
+  const handlebar = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.08, 0.1), frameMat);
+  handlebar.position.set(0, 1.08, 0.48);
+
+  // Headlight + Flashing Blue/Red Rear Beacon
+  const hl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.1), getBasicMaterial('#fef9c3'));
+  hl.position.set(0, 0.88, 0.98);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.75, 6), frameMat);
+  pole.position.set(0, 1.12, -0.82);
+  const lightL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 0.16), getBasicMaterial('#38bdf8'));
+  lightL.position.set(-0.12, 1.52, -0.82);
+  const lightR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 0.16), getBasicMaterial('#ef4444'));
+  lightR.position.set(0.12, 1.52, -0.82);
+
+  // Wheels
+  const wGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.2, 10);
+  wGeo.rotateZ(Math.PI / 2);
+  const wFront = new THREE.Mesh(wGeo, wheelMat); wFront.position.set(0, 0.32, 0.78);
+  const wRear = new THREE.Mesh(wGeo, wheelMat); wRear.position.set(0, 0.32, -0.78);
+
+  // Police Rider leaning forward
+  const riderTorso = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.58, 0.32), getLambertMaterial('#0c4a6e'));
+  riderTorso.position.set(0, 1.24, -0.06);
+  riderTorso.rotation.x = 0.28;
+  const riderHelmet = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 6), fairingMat);
+  riderHelmet.position.set(0, 1.64, 0.06);
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.11, 0.16), getBasicMaterial('#0f172a'));
+  visor.position.set(0, 1.63, 0.18);
+
+  g.add(chassis, fairing, stripe, screen, handlebar, hl, pole, lightL, lightR, wFront, wRear, riderTorso, riderHelmet, visor);
+  return { root: g, wheels: [wFront, wRear], lightL, lightR, isMoto: true };
 }
 
 export function buildFaroHelicopterMesh(isAllied = true) {
@@ -275,6 +324,23 @@ export function buildFaroScene() {
   roadGeo.setIndex(idxArr);
   roadGeo.computeVertexNormals();
   scene.add(new THREE.Mesh(roadGeo, roadMat));
+
+  // Intersecting cross-streets branching off the main getaway turns (so city visibly has multiple avenues!)
+  const crossAvenues = [
+    { x: 0, z: 158, len: 110, rotY: 0 },       // Continuation of Via della Banca past Corso di Natale
+    { x: -64, z: 112, len: 120, rotY: Math.PI / 2 }, // West branch of Corso di Natale
+    { x: 196, z: 112, len: 92, rotY: Math.PI / 2 },  // East branch of Corso di Natale
+    { x: 148, z: 54, len: 112, rotY: 0 },      // South branch of Viale dei Ponti
+    { x: 196, z: 236, len: 90, rotY: Math.PI / 2 },  // East branch of Via del Porto
+    { x: -88, z: 32, len: 110, rotY: 0 }       // South branch of Traversa del Vetro
+  ];
+  for (const av of crossAvenues) {
+    const m = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(13.2, av.len)), roadMat);
+    m.rotation.x = -Math.PI / 2;
+    m.rotation.z = av.rotY;
+    m.position.set(av.x, 0.045, av.z);
+    scene.add(m);
+  }
 
   // Snowbanks & winter streetlamps along the chase road (InstancedMesh, castShadow = false)
   const bankGeo = trackGeo(new THREE.BoxGeometry(2.6, 0.72, 9.5));
@@ -638,33 +704,179 @@ export function buildFaroScene() {
   bankPoliceR.root.visible = false;
   scene.add(bankPoliceL.root, bankPoliceR.root);
 
-  // 4 Pursuing Police Cruisers for the icy car chase
+  // 6 Pursuers: 3 Police Cruisers + 3 Fast Agile Police Motorcycles (close in if not shot!)
   const chasePolice = [];
-  for (let i = 0; i < 4; i++) {
-    const car = buildCompactCarMesh('#0f172a', true);
-    car.root.visible = false;
+  const pursuerSpecs = [
+    { isMoto: true,  hp: 44, uOffset: -0.022, laneOffset: -3.6, closeSpeed: 0.0085, fireRate: 1.45, ramDps: 9.0 },
+    { isMoto: false, hp: 78, uOffset: -0.032, laneOffset:  3.2, closeSpeed: 0.0068, fireRate: 1.75, ramDps: 10.5 },
+    { isMoto: true,  hp: 44, uOffset: -0.044, laneOffset:  3.8, closeSpeed: 0.0092, fireRate: 1.4,  ramDps: 9.0 },
+    { isMoto: false, hp: 78, uOffset: -0.056, laneOffset: -3.2, closeSpeed: 0.0072, fireRate: 1.7,  ramDps: 10.5 },
+    { isMoto: true,  hp: 44, uOffset: -0.068, laneOffset: -2.2, closeSpeed: 0.0096, fireRate: 1.35, ramDps: 9.5 },
+    { isMoto: false, hp: 78, uOffset: -0.080, laneOffset:  2.4, closeSpeed: 0.0075, fireRate: 1.65, ramDps: 11.0 }
+  ];
+  for (let i = 0; i < pursuerSpecs.length; i++) {
+    const spec = pursuerSpecs[i];
+    const veh = spec.isMoto ? buildPoliceMotoMesh() : buildCompactCarMesh('#0f172a', true);
+    veh.root.visible = false;
     const smoke = new THREE.Mesh(
-      trackGeo(new THREE.SphereGeometry(0.95, 6, 6)),
+      trackGeo(new THREE.SphereGeometry(spec.isMoto ? 0.65 : 0.95, 6, 6)),
       getBasicMaterial('#334155', { transparent: true, opacity: 0.72 })
     );
-    smoke.position.set(0, 1.4, 1.5);
+    smoke.position.set(0, 1.25, spec.isMoto ? 0.4 : 1.5);
     smoke.visible = false;
     const fire = new THREE.Mesh(
-      trackGeo(new THREE.SphereGeometry(1.15, 6, 6)),
+      trackGeo(new THREE.SphereGeometry(spec.isMoto ? 0.85 : 1.15, 6, 6)),
       getBasicMaterial('#f97316', { transparent: true, opacity: 0.88 })
     );
-    fire.position.set(0, 1.5, 1.2);
+    fire.position.set(0, 1.3, spec.isMoto ? 0.2 : 1.2);
     fire.visible = false;
-    car.root.add(smoke, fire);
-    scene.add(car.root);
+    veh.root.add(smoke, fire);
+    scene.add(veh.root);
     chasePolice.push({
-      car, smoke, fire,
-      active: false, destroyed: false,
-      hp: 80, uOffset: -0.028 - i * 0.015,
-      laneOffset: (i % 2 === 0 ? -3.4 : 3.4),
-      spinVel: 0, vx: 0, vz: 0, fireCd: 1.4 + i * 0.4
+      car: veh,
+      isMoto: spec.isMoto,
+      smoke,
+      fire,
+      active: false,
+      destroyed: false,
+      hp: spec.hp,
+      maxHp: spec.hp,
+      initUOffset: spec.uOffset,
+      uOffset: spec.uOffset,
+      laneOffset: spec.laneOffset,
+      closeSpeed: spec.closeSpeed,
+      fireRate: spec.fireRate,
+      ramDps: spec.ramDps,
+      spinVel: 0,
+      vx: 0,
+      vz: 0,
+      fireCd: 1.1 + i * 0.35
     });
   }
+
+  // 9B. DYNAMIC ALL-GLASS BUILDING ("PALAZZO DI VETRO") + GAS CYLINDER + SHARDS + POLICE INVESTIGATION SET
+  // Positioned right in the skid path whenever the getaway car's HP hits 0!
+  const glassCrashGroup = new THREE.Group();
+  glassCrashGroup.visible = false;
+  scene.add(glassCrashGroup);
+
+  const glassPaneMat = getBasicMaterial('#7dd3fc', { transparent: true, opacity: 0.52, side: THREE.DoubleSide });
+  const glassDarkMat = getBasicMaterial('#0284c7', { transparent: true, opacity: 0.62, side: THREE.DoubleSide });
+  const frameSteelMat = getLambertMaterial('#cbd5e1');
+
+  // Gleaming all-glass modern tower shell (open front bay for car smash!)
+  const glassFloor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(16, 0.25, 14)), getLambertMaterial('#e2e8f0'));
+  glassFloor.position.set(0, 0.12, 0);
+  const glassBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(16, 22, 0.35)), glassDarkMat);
+  glassBack.position.set(0, 11, -6.8);
+  const glassSideL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.35, 22, 14)), glassPaneMat);
+  glassSideL.position.set(-7.9, 11, 0);
+  const glassSideR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.35, 22, 14)), glassPaneMat);
+  glassSideR.position.set(7.9, 11, 0);
+  const glassUpperFront = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(16, 16.5, 0.35)), glassPaneMat);
+  glassUpperFront.position.set(0, 13.75, 6.8);
+  const glassRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(16.6, 0.6, 14.6)), snowRoofMat);
+  glassRoof.position.set(0, 22.1, 0);
+  glassCrashGroup.add(glassFloor, glassBack, glassSideL, glassSideR, glassUpperFront, glassRoof);
+
+  // Architectural steel mullions across glass facade
+  for (let mx = -7.8; mx <= 7.8; mx += 2.6) {
+    const col = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.22, 22, 0.22)), frameSteelMat);
+    col.position.set(mx, 11, 6.95);
+    glassCrashGroup.add(col);
+  }
+  for (let my = 5.5; my <= 20; my += 4.8) {
+    const bar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(16.2, 0.24, 0.24)), frameSteelMat);
+    bar.position.set(0, my, 6.95);
+    glassCrashGroup.add(bar);
+  }
+
+  // Breakable Ground-Floor Glass Front Wall (shatters when car slams through!)
+  const intactGlassWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(15.6, 5.4, 0.26)), glassPaneMat);
+  intactGlassWall.position.set(0, 2.7, 6.8);
+  glassCrashGroup.add(intactGlassWall);
+
+  // Industrial Pressurized Gas Cylinder ("Bombola di Gas") standing right inside the glass lobby!
+  const gasCylinder = new THREE.Group();
+  const cylBody = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.75, 0.75, 2.6, 12)), getLambertMaterial('#dc2626'));
+  cylBody.position.y = 1.3;
+  const cylDome = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.75, 10, 8)), getLambertMaterial('#dc2626'));
+  cylDome.position.y = 2.6;
+  const cylStripe = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.78, 0.78, 0.45, 12)), getBasicMaterial('#facc15'));
+  cylStripe.position.y = 1.65;
+  const cylValve = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.18, 0.22, 0.42, 8)), getLambertMaterial('#94a3b8'));
+  cylValve.position.y = 3.45;
+  gasCylinder.add(cylBody, cylDome, cylStripe, cylValve);
+  gasCylinder.position.set(0, 0.2, 2.4);
+  glassCrashGroup.add(gasCylinder);
+
+  // 26 Flying 3D Glass Shards (scatter explosively on glass wall impact!)
+  const glassShards = [];
+  const shardGeo = trackGeo(new THREE.BoxGeometry(0.95, 0.65, 0.08));
+  const shardMat = getBasicMaterial('#bae6fd', { transparent: true, opacity: 0.78, side: THREE.DoubleSide });
+  for (let i = 0; i < 26; i++) {
+    const sh = new THREE.Mesh(shardGeo, shardMat);
+    sh.visible = false;
+    glassCrashGroup.add(sh);
+    glassShards.push({ mesh: sh, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0 });
+  }
+
+  // Burning Wreck Fire & Smoke Plume inside shattered lobby
+  const wreckFire = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(2.4, 10, 8)),
+    getBasicMaterial('#f97316', { transparent: true, opacity: 0.86 })
+  );
+  wreckFire.position.set(0, 1.5, 2.2);
+  wreckFire.visible = false;
+  const wreckSmoke = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(3.2, 10, 8)),
+    getBasicMaterial('#1e293b', { transparent: true, opacity: 0.74 })
+  );
+  wreckSmoke.position.set(0, 4.4, 2.0);
+  wreckSmoke.visible = false;
+  glassCrashGroup.add(wreckFire, wreckSmoke);
+
+  // Police Investigation Perimeter: 2 Patrol Cars + 4 Investigating Officers with Flashlight Cones
+  const investCars = [];
+  for (const [ix, iz, irot] of [[-7.2, 13.5, 0.55], [7.4, 13.0, -0.58]]) {
+    const pc = buildCompactCarMesh('#0f172a', true);
+    pc.root.position.set(ix, 0, iz);
+    pc.root.rotation.y = irot;
+    pc.root.visible = false;
+    glassCrashGroup.add(pc.root);
+    investCars.push(pc);
+  }
+  const investigators = [];
+  const invSpots = [
+    [-3.6, 8.8, 0.45],
+    [3.8, 8.4, -0.52],
+    [-1.8, 10.6, 0.18],
+    [2.2, 10.2, -0.22]
+  ];
+  const flashConeGeo = trackGeo(new THREE.ConeGeometry(0.85, 5.2, 8, 1, true));
+  const flashConeMat = getBasicMaterial('#fef08a', { transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false });
+  for (const [ox, oz, oyaw] of invSpots) {
+    const rig = createHumanoidRig({ shirtColor: 0x0c4a6e, pantsColor: 0x0f172a, hatColor: 0x082f49, role: 'police' });
+    rig.root.position.set(ox, 0, oz);
+    rig.root.rotation.y = Math.PI + oyaw;
+    const cone = new THREE.Mesh(flashConeGeo, flashConeMat);
+    cone.position.set(0.25, 1.1, 2.6);
+    cone.rotation.x = Math.PI / 2 + 0.18;
+    rig.root.add(cone);
+    rig.root.visible = false;
+    glassCrashGroup.add(rig.root);
+    investigators.push({ rig, baseX: ox, baseZ: oz, baseYaw: Math.PI + oyaw, phase: ox * 1.3 });
+  }
+  const glassCrashSite = {
+    group: glassCrashGroup,
+    intactGlassWall,
+    gasCylinder,
+    glassShards,
+    wreckFire,
+    wreckSmoke,
+    investCars,
+    investigators
+  };
 
   // Allied Extraction Helicopter (piloted by Sonia "Falco" Greco)
   const alliedHeli = buildFaroHelicopterMesh(true);
@@ -787,6 +999,7 @@ export function buildFaroScene() {
     bankPoliceL,
     bankPoliceR,
     chasePolice,
+    glassCrashSite,
     alliedHeli,
     enemyHelis,
     explosions,

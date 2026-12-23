@@ -100,6 +100,8 @@ export class FaroPrologueController {
     this.lockBtn = document.getElementById('btn-prologue-lock');
     this.skipBtn = document.getElementById('btn-prologue-skip');
     this.reticleEl = document.getElementById('prologue-reticle');
+    this.retryWrapEl = document.getElementById('prologue-retry-wrap');
+    this.retryBtn = document.getElementById('btn-prologue-retry');
 
     if (this.grabBtn) {
       this.grabBtn.addEventListener('pointerdown', (e) => {
@@ -119,6 +121,12 @@ export class FaroPrologueController {
       this.skipBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this.finishPrologue(true);
+      });
+    }
+    if (this.retryBtn) {
+      this.retryBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.retryCarChase();
       });
     }
   }
@@ -177,6 +185,7 @@ export class FaroPrologueController {
     if (this.lockBtn) this.lockBtn.style.display = 'none';
     if (this.reticleEl) this.reticleEl.style.display = 'none';
     if (this.vehWrapEl) this.vehWrapEl.style.display = 'none';
+    if (this.retryWrapEl) this.retryWrapEl.classList.remove('active');
 
     // Set foot controls visible for tunnel/bank exploration
     this._setControlsMode('foot');
@@ -490,17 +499,20 @@ export class FaroPrologueController {
         const hitPos = this._getTargetWorldPos(hitTarget, this._v4);
         this._spawnTracer(muzzle, hitPos, 0xfacc15);
         hitTarget.hp -= 16;
-        if (hitTarget.hp <= 45) hitTarget.smoke.visible = true;
+        // Pushing back pursuer slightly when hit!
+        hitTarget.uOffset = Math.max(-0.085, hitTarget.uOffset - 0.0042);
+        if (hitTarget.hp <= hitTarget.maxHp * 0.55) hitTarget.smoke.visible = true;
         if (hitTarget.hp <= 0) {
           hitTarget.destroyed = true;
           hitTarget.fire.visible = true;
-          hitTarget.spinVel = (Math.random() > 0.5 ? 1 : -1) * 4.5;
+          hitTarget.spinVel = (Math.random() > 0.5 ? 1 : -1) * (hitTarget.isMoto ? 6.8 : 4.5);
           this.cruisersDown++;
           if (this.lockedTarget === hitTarget) this.lockedTarget = null;
-          this._spawnExplosion(hitPos, 0.85);
+          this._spawnExplosion(hitPos, hitTarget.isMoto ? 0.68 : 0.92);
+          const total = this.world.chasePolice.length;
           this._setObjective(
-            'FASE 4/7 • INSEGUIMENTO SUL GHIACCIO',
-            `Respingi le volanti con la mitragliatrice (${this.cruisersDown}/4 messe fuori gioco)!`
+            'FASE 4/7 • INSEGUIMENTO MULTI-VIA',
+            `Respingi auto e moto della polizia alle spalle (${this.cruisersDown}/${total} fuori gioco)!`
           );
         }
       } else {
@@ -583,12 +595,26 @@ export class FaroPrologueController {
   _enterCarChasePhase() {
     this.phase = 'car_chase';
     this.phaseTime = 0;
-    this.carU = 0.01;
+    this.carU = 0.015;
     this.carSpeed = 18;
     this.carDriftAngle = 0;
     this.vehicleHp = 100;
     this.cruisersDown = 0;
     this.lockedTarget = null;
+    if (this.retryWrapEl) this.retryWrapEl.classList.remove('active');
+
+    // Reset glass crash site cleanly
+    if (this.world.glassCrashSite) {
+      const gcs = this.world.glassCrashSite;
+      gcs.group.visible = false;
+      gcs.intactGlassWall.visible = true;
+      gcs.gasCylinder.visible = true;
+      gcs.wreckFire.visible = false;
+      gcs.wreckSmoke.visible = false;
+      for (const sh of gcs.glassShards) sh.mesh.visible = false;
+      for (const ic of gcs.investCars) ic.root.visible = false;
+      for (const inv of gcs.investigators) inv.rig.root.visible = false;
+    }
 
     this._setControlsMode('gunner');
     if (this.vehWrapEl) this.vehWrapEl.style.display = 'flex';
@@ -600,25 +626,93 @@ export class FaroPrologueController {
     this.world.danteRig.root.visible = false;
     this.world.viktorRig.root.visible = false;
     this.world.objectiveBeacon.visible = false;
+    this.world.getawayCar.root.visible = true;
+    this.world.getawayCar.root.rotation.set(0, 0, 0);
 
-    // Activate pursuing police cruisers behind getaway car
+    // Activate 3 pursuing police cruisers + 3 agile police motorcycles behind getaway car
     this.world.chasePolice.forEach((cp, idx) => {
       cp.active = true;
       cp.destroyed = false;
-      cp.hp = 78;
-      cp.uOffset = -0.024 - idx * 0.015;
+      cp.hp = cp.maxHp || (cp.isMoto ? 44 : 78);
+      cp.uOffset = cp.initUOffset ?? (-0.022 - idx * 0.012);
       cp.smoke.visible = false;
       cp.fire.visible = false;
       cp.car.root.visible = true;
+      cp.car.root.rotation.set(0, 0, 0);
+      cp.fireCd = 1.2 + idx * 0.35;
     });
 
-    // Aim rear-quarter toward pursuing cruisers
+    // Camera starts looking straight BEHIND toward approaching cruisers & motorcycles!
     this.gunYaw = 0;
-    this.gunPitch = -0.04;
+    this.gunPitch = -0.05;
     this._setObjective(
-      'FASE 4/7 • INSEGUIMENTO SUL GHIACCIO',
-      'Dante guida sulle curve ghiacciate: usa Trascina o 🎯 AGGANCIA + SPARA contro le volanti!'
+      'FASE 4/7 • INSEGUIMENTO MULTI-VIA',
+      'Trascina ovunque per mirare indietro o premi 🎯 AGGANCIA + SPARA: respingi volanti e moto prima che vi distruggano!'
     );
+  }
+
+  retryCarChase() {
+    if (!this.active || !this.world) return;
+    this._enterCarChasePhase();
+    this._speakAndSub(
+      'Dante',
+      'Riproviamoci! Tienili lontani dal paraurti mentre taglio per le vie del centro!',
+      '#f59e0b',
+      4.0
+    );
+  }
+
+  _enterCarCrashGlassPhase() {
+    this.phase = 'car_crash_glass';
+    this.phaseTime = 0;
+    this.crashStage = 0; // 0: skid into glass building -> 1: glass smash -> 2: gas cylinder explosion -> 3: police investigation + retry
+    this.lockedTarget = null;
+    this._setControlsMode('cinematic');
+    if (this.vehFillEl) this.vehFillEl.style.width = '0%';
+
+    // Place the All-Glass Building ("Palazzo di Vetro") + Gas Cylinder right ahead-side of the skidding car!
+    const spline = this.world.chaseSpline;
+    const uCrash = Math.min(0.92, this.carU);
+    const pt = spline.getPointAt(uCrash);
+    const tan = spline.getTangentAt(uCrash).normalize();
+    const roadYaw = Math.atan2(tan.x, tan.z);
+    const sideX = -tan.z;
+    const sideZ = tan.x;
+
+    // Orient building front (+Z local) facing back toward the incoming skidding car
+    const gcs = this.world.glassCrashSite;
+    const siteX = pt.x + tan.x * 22 + sideX * 14;
+    const siteZ = pt.z + tan.z * 22 + sideZ * 14;
+    const siteYaw = Math.atan2(pt.x - siteX, pt.z - siteZ);
+    gcs.group.position.set(siteX, 0, siteZ);
+    gcs.group.rotation.set(0, siteYaw, 0);
+    gcs.group.updateMatrixWorld(true);
+    gcs.group.visible = true;
+    gcs.intactGlassWall.visible = true;
+    gcs.gasCylinder.visible = true;
+    gcs.wreckFire.visible = false;
+    gcs.wreckSmoke.visible = false;
+    for (const sh of gcs.glassShards) sh.mesh.visible = false;
+    for (const ic of gcs.investCars) ic.root.visible = false;
+    for (const inv of gcs.investigators) inv.rig.root.visible = false;
+
+    this._crashStartPos = new THREE.Vector3(this.carPos.x, 0, this.carPos.z);
+    // World position of front glass wall (local z=6.8) and gas cylinder (local z=2.4)
+    this._crashGlassPos = new THREE.Vector3(0, 0, 6.8).applyMatrix4(gcs.group.matrixWorld);
+    this._crashGasPos = new THREE.Vector3(0, 0, 2.4).applyMatrix4(gcs.group.matrixWorld);
+    this._crashSiteYaw = siteYaw;
+    this._crashCarStartYaw = this.carYaw;
+
+    // Hide roaming chase units so the investigation cruisers take center stage
+    for (const cp of this.world.chasePolice) cp.car.root.visible = false;
+
+    this._speakAndSub(
+      'Dante',
+      'NO! CI HANNO BUCATO LE GOMME E IL MOTORE! NON REGGE SUL GHIACCIO — STIAMO ANDANDO CONTRO QUEL PALAZZO DI VETRO!',
+      '#ef4444',
+      4.5
+    );
+    this._setObjective('💥 PERDITA DI CONTROLLO', 'L\'auto crivellata sbanda verso il palazzo di vetro...');
   }
 
   _enterHeliExtractPhase() {
@@ -750,6 +844,7 @@ export class FaroPrologueController {
     if (this.grabBtn) this.grabBtn.style.display = 'none';
     if (this.lockBtn) this.lockBtn.style.display = 'none';
     if (this.reticleEl) this.reticleEl.style.display = 'none';
+    if (this.retryWrapEl) this.retryWrapEl.classList.remove('active');
     const sub = document.getElementById('prologue-subtitle');
     if (sub) sub.style.display = 'none';
     const hint = document.getElementById('prologue-interact-hint');
@@ -867,6 +962,8 @@ export class FaroPrologueController {
       this._updateShootoutViktor(dt);
     } else if (this.phase === 'car_chase') {
       this._updateCarChase(dt);
+    } else if (this.phase === 'car_crash_glass') {
+      this._updateCarCrashGlass(dt);
     } else if (this.phase === 'heli_extract') {
       this._updateHeliExtract(dt);
     } else if (this.phase === 'aerial_chase') {
@@ -1133,7 +1230,7 @@ export class FaroPrologueController {
     this.world.getawayCar.root.rotation.z = -this.carDriftAngle * 0.22; // Body roll on ice drift!
     for (const w of this.world.getawayCar.wheels) w.rotation.x += this.carSpeed * dt * 2.5;
 
-    // Update pursuing police cruisers along spline behind getaway car
+    // Update pursuing police cruisers AND fast motorcycles along the multi-street spline
     const flash = Math.sin(this.phaseTime * 18) > 0;
     for (const cp of this.world.chasePolice) {
       if (!cp.active) continue;
@@ -1143,76 +1240,239 @@ export class FaroPrologueController {
       }
       if (cp.destroyed) {
         cp.car.root.rotation.y += cp.spinVel * dt;
+        if (cp.isMoto) cp.car.root.rotation.z = THREE.MathUtils.lerp(cp.car.root.rotation.z, 1.35, dt * 4.5);
         cp.spinVel *= Math.max(0, 1 - dt * 1.6);
         cp.car.root.position.x += Math.sin(cp.car.root.rotation.y) * 5 * dt;
         cp.car.root.position.z += Math.cos(cp.car.root.rotation.y) * 5 * dt;
         continue;
       }
+
+      // Dynamic closing-in pursuit: pursuers accelerate to catch up to our bumper if NOT shot!
+      cp.uOffset = Math.min(-0.0042, cp.uOffset + (cp.closeSpeed || 0.0075) * dt);
       const cu = THREE.MathUtils.clamp(this.carU + cp.uOffset, 0.002, 0.96);
       const cPt = spline.getPointAt(cu);
       const cTan = spline.getTangentAt(cu).normalize();
       const nx = -cTan.z, nz = cTan.x;
-      const sway = Math.sin(this.phaseTime * 2.1 + cp.laneOffset) * 1.3;
+      const swayFreq = cp.isMoto ? 3.2 : 1.9;
+      const swayAmp = cp.isMoto ? 2.1 : 1.25;
+      const sway = Math.sin(this.phaseTime * swayFreq + cp.laneOffset) * swayAmp;
       cp.car.root.position.set(cPt.x + nx * (cp.laneOffset + sway), 0, cPt.z + nz * (cp.laneOffset + sway));
       cp.car.root.rotation.y = Math.atan2(cTan.x, cTan.z);
-      for (const w of cp.car.wheels) w.rotation.x += this.carSpeed * dt * 2.4;
+      if (cp.isMoto) {
+        // Lean police motorcycle realistically into weaves & icy corners!
+        cp.car.root.rotation.z = THREE.MathUtils.clamp(-Math.cos(this.phaseTime * swayFreq + cp.laneOffset) * 0.32, -0.38, 0.38);
+      }
+      for (const w of cp.car.wheels) w.rotation.x += this.carSpeed * dt * 2.6;
 
-      // Occasional police gunfire from cruisers
+      // Police fire rapidly once they close in behind/beside our car!
+      const isClose = cp.uOffset > -0.022;
       cp.fireCd -= dt;
       if (cp.fireCd <= 0) {
-        cp.fireCd = 2.0 + Math.random() * 1.2;
+        cp.fireCd = (isClose ? 0.85 : (cp.fireRate || 1.65)) + Math.random() * 0.55;
         this._spawnTracer(
-          this._v1.copy(cp.car.root.position).setY(1.5),
-          this._v2.copy(this.carPos).setY(1.4),
+          this._v1.copy(cp.car.root.position).setY(cp.isMoto ? 1.35 : 1.5),
+          this._v2.copy(this.carPos).setY(1.35),
           0xf87171
         );
-        this.vehicleHp = Math.max(25, this.vehicleHp - 2.5);
+        this.game.sound?.playGunshot?.('pistol');
+        const hitDmg = isClose ? (cp.isMoto ? 7.5 : 9.5) : 3.2;
+        this.vehicleHp = Math.max(0, this.vehicleHp - hitDmg);
         if (this.vehFillEl) this.vehFillEl.style.width = `${Math.round(this.vehicleHp)}%`;
+        if (isClose) this.game.triggerCameraShake?.(0.08, 0.08);
       }
     }
 
-    // Passenger-window Heavy Machine Gun camera (looking back-right toward pursuing cruisers)
-    const { dx, dy } = this.game.ui.consumeCameraDelta();
-    this.gunYaw = THREE.MathUtils.clamp(this.gunYaw - dx * 0.95, -1.15, 1.15);
-    this.gunPitch = THREE.MathUtils.clamp(this.gunPitch - dy * 0.85, -0.35, 0.35);
+    // If player failed to fend off cruisers & motorcycles -> trigger Glass Building + Gas Cylinder Crash!
+    if (this.vehicleHp <= 0) {
+      this._enterCarCrashGlassPhase();
+      return;
+    }
 
-    const camBaseYaw = roadYaw + Math.PI; // Rear view out passenger window
+    // UNLOCKED REAR-FACING Heavy Machine Gun camera (looks straight BEHIND at approaching cars & motos!)
+    const { dx, dy } = this.game.ui.consumeCameraDelta();
+    this.gunYaw = THREE.MathUtils.clamp(this.gunYaw - dx * 1.15, -2.55, 2.55);
+    this.gunPitch = THREE.MathUtils.clamp(this.gunPitch - dy * 0.95, -0.52, 0.52);
+
+    // Note: lookAt uses (-sin(yaw), -cos(yaw)), so camBaseYaw = roadYaw looks along (-tNow.x, -tNow.z) = STRAIGHT BEHIND!
+    const camBaseYaw = roadYaw;
     const rightX = Math.cos(roadYaw);
     const rightZ = -Math.sin(roadYaw);
-    this.game.camera.position.set(p.x + rightX * 1.55, 1.72, p.z + rightZ * 1.55);
+    this.game.camera.position.set(
+      p.x + rightX * 1.35 - tNow.x * 0.9,
+      2.05,
+      p.z + rightZ * 1.35 - tNow.z * 0.9
+    );
 
-    // Combined Aim Assist (Option 1) + Active Lock-On (Option 3)
-    this._applyCombinedGunnerAim(dt, camBaseYaw, this.world.chasePolice);
+    // Combined Aim Assist (gentle, never locks thumb!) + Active Lock-On button (🎯 AGGANCIA)
+    this._applyCombinedGunnerAim(dt, camBaseYaw, this.world.chasePolice, Math.abs(dx) + Math.abs(dy));
 
-    // Transition to Helicopter Extraction when nearing roadblock OR all 4 cruisers destroyed!
-    if (this.carU >= 0.84 || (this.cruisersDown >= 4 && this.phaseTime > 12)) {
+    // Transition to Helicopter Extraction when nearing end of city circuit OR all pursuers neutralized!
+    const totalPursuers = this.world.chasePolice.length;
+    if (this.carU >= 0.86 || (this.cruisersDown >= totalPursuers && this.phaseTime > 12)) {
       this._enterHeliExtractPhase();
     }
   }
 
-  _applyCombinedGunnerAim(dt, baseYaw, targetList) {
+  _updateCarCrashGlass(dt) {
+    const gcs = this.world.glassCrashSite;
+    const t = this.phaseTime;
+    const carRoot = this.world.getawayCar.root;
+
+    // Stage 0 (0.0s -> 1.45s): Skid sideways off icy street directly into the Glass Building front wall
+    if (t < 1.45) {
+      const k = Math.min(1, t / 1.45);
+      const ease = k * k;
+      carRoot.position.lerpVectors(this._crashStartPos, this._crashGlassPos, ease);
+      carRoot.rotation.y = this._crashCarStartYaw + k * 0.65;
+      carRoot.rotation.z = Math.sin(k * Math.PI) * 0.18;
+      for (const w of this.world.getawayCar.wheels) w.rotation.x += 18 * dt;
+
+      // Dramatic side-tracking crash camera watching car hurtle toward the Glass Building
+      this.game.camera.position.set(
+        this._crashGlassPos.x + Math.sin(this._crashSiteYaw + 0.62) * 16,
+        4.2,
+        this._crashGlassPos.z + Math.cos(this._crashSiteYaw + 0.62) * 16
+      );
+      this.game.camera.lookAt(carRoot.position.x, 1.5, carRoot.position.z);
+      return;
+    }
+
+    // Trigger Stage 1 at 1.45s: SHATTER THE GLASS WALL!
+    if (this.crashStage < 1) {
+      this.crashStage = 1;
+      gcs.intactGlassWall.visible = false;
+      this.game.sound?.playCrash?.(1.0);
+      this.game.triggerCameraShake?.(0.45, 0.35);
+      for (const sh of gcs.glassShards) {
+        sh.mesh.visible = true;
+        sh.mesh.position.set((Math.random() - 0.5) * 9.5, 0.8 + Math.random() * 4.2, 6.6);
+        sh.vx = (Math.random() - 0.5) * 12;
+        sh.vy = 2.5 + Math.random() * 6.5;
+        sh.vz = -4 - Math.random() * 11;
+        sh.rx = (Math.random() - 0.5) * 9;
+        sh.ry = (Math.random() - 0.5) * 9;
+      }
+    }
+
+    // Update flying 3D glass shards physics
+    for (const sh of gcs.glassShards) {
+      if (!sh.mesh.visible) continue;
+      if (sh.mesh.position.y > 0.18) {
+        sh.vy -= 14.5 * dt;
+        sh.mesh.position.x += sh.vx * dt;
+        sh.mesh.position.y = Math.max(0.16, sh.mesh.position.y + sh.vy * dt);
+        sh.mesh.position.z += sh.vz * dt;
+        sh.mesh.rotation.x += sh.rx * dt;
+        sh.mesh.rotation.y += sh.ry * dt;
+      }
+    }
+
+    // Stage 1 (1.45s -> 1.95s): Car plows through shattered glass straight into the Gas Cylinder!
+    if (t < 1.95) {
+      const k2 = (t - 1.45) / 0.50;
+      carRoot.position.lerpVectors(this._crashGlassPos, this._crashGasPos, k2);
+      carRoot.rotation.y += dt * 1.4;
+      this.game.camera.position.set(
+        this._crashGasPos.x + Math.sin(this._crashSiteYaw + 0.45) * 14,
+        3.6,
+        this._crashGasPos.z + Math.cos(this._crashSiteYaw + 0.45) * 14
+      );
+      this.game.camera.lookAt(this._crashGasPos.x, 1.5, this._crashGasPos.z);
+      return;
+    }
+
+    // Trigger Stage 2 at 1.95s: SLAM INTO GAS CYLINDER -> MASSIVE EXPLOSION!
+    if (this.crashStage < 2) {
+      this.crashStage = 2;
+      gcs.gasCylinder.visible = false;
+      gcs.wreckFire.visible = true;
+      gcs.wreckSmoke.visible = true;
+      carRoot.position.copy(this._crashGasPos);
+      carRoot.rotation.z = 0.24;
+      this._spawnExplosion(this._crashGasPos, 2.2);
+      this._spawnExplosion(this._v1.copy(this._crashGasPos).setY(3.2), 1.6);
+      this.game.sound?.playCrash?.(1.0);
+      this.game.triggerCameraShake?.(0.75, 0.55);
+      this._speakAndSub(
+        'Narratore',
+        'L\'auto sfonda il palazzo di vetro e centra la bombola del gas: un\'esplosione devasta l\'atrio...',
+        '#ef4444',
+        4.2
+      );
+    }
+
+    // Animate burning wreck flames & smoke plume
+    gcs.wreckFire.scale.setScalar(0.92 + Math.sin(t * 14) * 0.16);
+    gcs.wreckSmoke.scale.setScalar(1.0 + Math.sin(t * 4) * 0.12);
+    gcs.wreckSmoke.position.y = 4.2 + Math.sin(t * 2.5) * 0.35;
+
+    // Trigger Stage 3 at 3.2s: POLICE INVESTIGATION ANIMATION + RETRY BUTTON!
+    if (t >= 3.2 && this.crashStage < 3) {
+      this.crashStage = 3;
+      for (const ic of gcs.investCars) ic.root.visible = true;
+      for (const inv of gcs.investigators) inv.rig.root.visible = true;
+      if (this.retryWrapEl) this.retryWrapEl.classList.add('active');
+      this._speakAndSub(
+        'Ispettore di Faro',
+        'Squadra Scientifica sul posto! Esaminare il relitto nel palazzo di vetro: targhe false e borsoni della Banca di Faro...',
+        '#38bdf8',
+        6.0
+      );
+      this._setObjective(
+        '🚔 INDAGINE POLIZIA DI FARO',
+        'I poliziotti stanno esaminando il relitto. Premi RIPROVA per ritentare la fuga!'
+      );
+    }
+
+    // Animate police lights + investigating officers inspecting the smoking wreck
+    const flash = Math.sin(t * 14) > 0;
+    for (const ic of gcs.investCars) {
+      if (ic.lightL) { ic.lightL.visible = flash; ic.lightR.visible = !flash; }
+    }
+    for (const inv of gcs.investigators) {
+      if (!inv.rig.root.visible) continue;
+      inv.rig.root.rotation.y = inv.baseYaw + Math.sin(t * 1.4 + inv.phase) * 0.42;
+      inv.rig.root.position.y = Math.abs(Math.sin(t * 1.1 + inv.phase)) * 0.08;
+      inv.rig.animate(dt, 0.35, false, false, false);
+    }
+
+    // Smooth cinematic orbit around the shattered Glass Building & Police Investigation scene
+    const orbitAngle = this._crashSiteYaw + Math.sin(Math.max(0, t - 2.0) * 0.32) * 0.85;
+    const orbitDist = t < 3.2 ? 15.5 : 18.5;
+    this.game.camera.position.set(
+      this._crashGasPos.x + Math.sin(orbitAngle) * orbitDist,
+      5.2 + Math.sin(t * 0.5) * 0.6,
+      this._crashGasPos.z + Math.cos(orbitAngle) * orbitDist
+    );
+    this.game.camera.lookAt(this._crashGasPos.x, 1.8, this._crashGasPos.z + 2.5);
+  }
+
+  _applyCombinedGunnerAim(dt, baseYaw, targetList, manualDragMag = 0) {
     let targetYaw = baseYaw + this.gunYaw;
     let targetPitch = this.gunPitch;
 
     if (this.lockHoldTimer > 0) this.lockHoldTimer -= dt;
+    // Cancel active lock-on immediately if player manually drags strongly to look elsewhere!
+    if (manualDragMag > 0.045) {
+      this.lockedTarget = null;
+      this.lockHoldTimer = 0;
+    }
     if (this.lockedTarget && (this.lockedTarget.destroyed || this.lockedTarget.state === 'crashing' || this.lockedTarget.state === 'exploded' || this.lockHoldTimer <= 0)) {
       this.lockedTarget = null;
     }
 
-    // Strong tracking when AGGANCIA is locked, subtle magnetic pull otherwise
+    // Strong tracking ONLY when AGGANCIA is locked; ultra-gentle assist when not dragging
     let assistTarget = this.lockedTarget;
-    let assistStrength = this.lockedTarget ? 9.5 : 2.2;
+    let assistStrength = this.lockedTarget ? 8.5 : (manualDragMag > 0.008 ? 0.0 : 1.35);
 
-    if (!assistTarget) {
-      let bestAng = 0.24;
+    if (!assistTarget && assistStrength > 0) {
+      let bestAng = 0.22;
       for (const t of targetList) {
         if (!t.active || t.destroyed || t.state === 'crashing' || t.state === 'exploded') continue;
         const pos = this._getTargetWorldPos(t, this._v4);
         if (!pos) continue;
         const dx = pos.x - this.game.camera.position.x;
-        const dy = pos.y - this.game.camera.position.y;
         const dz = pos.z - this.game.camera.position.z;
-        const horiz = Math.hypot(dx, dz) || 1;
         const ty = Math.atan2(-dx, -dz);
         let diff = ty - targetYaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
@@ -1224,7 +1484,7 @@ export class FaroPrologueController {
       }
     }
 
-    if (assistTarget) {
+    if (assistTarget && assistStrength > 0) {
       const pos = this._getTargetWorldPos(assistTarget, this._v4);
       if (pos) {
         const dx = pos.x - this.game.camera.position.x;
@@ -1236,8 +1496,8 @@ export class FaroPrologueController {
         let dyaw = desiredYaw - targetYaw;
         while (dyaw > Math.PI) dyaw -= Math.PI * 2;
         while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-        this.gunYaw += dyaw * Math.min(1, dt * assistStrength);
-        this.gunPitch = THREE.MathUtils.lerp(this.gunPitch, desiredPitch, Math.min(1, dt * assistStrength));
+        this.gunYaw = THREE.MathUtils.clamp(this.gunYaw + dyaw * Math.min(1, dt * assistStrength), -2.55, 2.55);
+        this.gunPitch = THREE.MathUtils.clamp(THREE.MathUtils.lerp(this.gunPitch, desiredPitch, Math.min(1, dt * assistStrength)), -0.55, 0.55);
         targetYaw = baseYaw + this.gunYaw;
         targetPitch = this.gunPitch;
       }
@@ -1384,15 +1644,15 @@ export class FaroPrologueController {
 
     // Open side-door gunner camera (looking out starboard door toward pursuing police helicopters)
     const { dx, dy } = this.game.ui.consumeCameraDelta();
-    this.gunYaw = THREE.MathUtils.clamp(this.gunYaw - dx * 0.95, -1.25, 1.25);
-    this.gunPitch = THREE.MathUtils.clamp(this.gunPitch - dy * 0.85, -0.55, 0.55);
+    this.gunYaw = THREE.MathUtils.clamp(this.gunYaw - dx * 1.15, -2.2, 2.2);
+    this.gunPitch = THREE.MathUtils.clamp(this.gunPitch - dy * 0.9, -0.58, 0.58);
 
     const doorBaseYaw = this.heliYaw - Math.PI * 0.5;
     const rx = Math.cos(this.heliYaw);
     const rz = -Math.sin(this.heliYaw);
     this.game.camera.position.set(this.heliPos.x + rx * 1.9, this.heliPos.y + 1.4, this.heliPos.z + rz * 1.9);
 
-    this._applyCombinedGunnerAim(dt, doorBaseYaw, this.world.enemyHelis);
+    this._applyCombinedGunnerAim(dt, doorBaseYaw, this.world.enemyHelis, Math.abs(dx) + Math.abs(dy));
 
     // All 4 police helicopters destroyed -> head out over stormy sea to the Support Ship!
     const remaining = this.world.enemyHelis.filter(e => e.state !== 'exploded').length;

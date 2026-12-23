@@ -350,9 +350,9 @@
       background: var(--primary); color: #1b1200; font-weight: 900; font-size: 12px;
     }
 
-    /* Right-half invisible touch-drag camera look zone */
+    /* Full-screen invisible touch-drag camera look & aiming zone (behind buttons/stick) */
     #camera-look-zone {
-      position: fixed; top: 58px; right: 0; width: 52vw; bottom: 165px;
+      position: fixed; inset: 0;
       z-index: 15; pointer-events: auto; touch-action: none;
     }
 
@@ -391,11 +391,11 @@
     .touch-btn.danger { border-color: rgba(239, 68, 68, 0.75); color: #fca5a5; }
     .touch-btn.success { border-color: rgba(34, 197, 94, 0.75); color: #86efac; }
 
-    /* Fixed Bottom-Left Tactile Analog Stick (Foot 360° + Auto-Sprint Edge + Car/Boat/Aircraft Steering) */
+    /* Fixed Bottom-Right Tactile Analog Stick (Foot 360° + Auto-Sprint Edge + Car/Boat/Aircraft Steering) */
     #analog-stick {
       position: absolute;
       bottom: calc(18px + var(--safe-bottom));
-      left: calc(18px + var(--safe-left));
+      right: calc(18px + var(--safe-right));
       width: 132px; height: 132px;
       border-radius: 50%;
       pointer-events: auto; touch-action: none;
@@ -466,8 +466,10 @@
     #analog-stick.sprinting #analog-sprint-badge { opacity: 1; }
 
     .right-cluster {
-      position: absolute; bottom: 14px; right: 14px;
-      display: flex; flex-direction: column; align-items: flex-end; gap: 7px;
+      position: absolute;
+      bottom: calc(14px + var(--safe-bottom));
+      left: calc(14px + var(--safe-left));
+      display: flex; flex-direction: column; align-items: flex-start; gap: 7px;
     }
     .action-row { display: flex; gap: 7px; align-items: center; }
     .mini-btn { min-width: 48px; min-height: 48px; font-size: 11px; padding: 0 8px; }
@@ -698,12 +700,32 @@
     }
     #btn-prologue-lock {
       display: none; pointer-events: auto; position: fixed;
-      right: calc(116px + var(--safe-right)); bottom: calc(20px + var(--safe-bottom)); z-index: 32;
+      left: calc(108px + var(--safe-left)); bottom: calc(16px + var(--safe-bottom)); z-index: 32;
       align-items: center; justify-content: center; gap: 5px;
       background: rgba(14, 116, 144, 0.92); color: #ecfeff;
       border: 2px solid #38bdf8; border-radius: 14px;
       padding: 10px 14px; min-height: 52px; font-size: 13px; font-weight: 900;
       cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,0.45);
+    }
+    #prologue-retry-wrap {
+      display: none; pointer-events: auto; position: fixed; left: 50%;
+      bottom: calc(24px + var(--safe-bottom)); transform: translateX(-50%); z-index: 36;
+      background: rgba(11, 15, 23, 0.94); border: 2px solid rgba(239, 68, 68, 0.85);
+      border-radius: 18px; padding: 14px 18px; max-width: 380px; width: 92%;
+      flex-direction: column; align-items: center; gap: 9px; text-align: center;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+    }
+    #prologue-retry-wrap.active { display: flex; }
+    #prologue-retry-title {
+      font-size: 15px; font-weight: 900; color: #f87171; letter-spacing: 0.4px;
+    }
+    #prologue-retry-sub {
+      font-size: 12px; color: #e2e8f0; line-height: 1.35;
+    }
+    #btn-prologue-retry {
+      width: 100%; min-height: 50px; border: none; border-radius: 12px;
+      background: linear-gradient(135deg, #f59e0b, #fbbf24); color: #1b1200;
+      font-size: 15px; font-weight: 900; cursor: pointer; letter-spacing: 0.4px;
     }
     #prologue-title-card {
       position: fixed; inset: 0; z-index: 42; display: none;
@@ -900,6 +922,11 @@
     <div id="prologue-reticle"></div>
     <button id="btn-prologue-grab" type="button">✋ AGGRAPPATI</button>
     <button id="btn-prologue-lock" type="button">🎯 AGGANCIA</button>
+    <div id="prologue-retry-wrap">
+      <div id="prologue-retry-title">💥 AUTO ESPLOSA — INDAGINE POLIZIA DI FARO</div>
+      <div id="prologue-retry-sub">Le volanti e le moto vi hanno raggiunti: l'auto si è schiantata nel palazzo di vetro contro la bombola di gas.</div>
+      <button id="btn-prologue-retry" type="button">🔄 RIPROVA INSEGUIMENTO</button>
+    </div>
   </div>
 
   <div id="prologue-title-card">

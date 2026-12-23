@@ -1902,14 +1902,7 @@ class NuovaVitaGame {
       targetFov = 62 + Math.min(9.5, Math.abs(v.speed) * 0.2);
     } else {
       this.reverseCamTimer = 0;
-      // Gentle auto-recenter behind walking player 1.6s after look release (#162)
-      const sinceLook = (performance.now() - (this.ui.lastLookEndTime || 0)) / 1000;
-      if (!activeBounds && this.player.speed > 1.2 && Math.abs(dx) < 0.0005 && sinceLook > 1.6) {
-        let diff = (this.player.yaw + Math.PI) - this.cameraYaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        this.cameraYaw += diff * (1 - Math.exp(-1.8 * dt));
-      }
+      // On-foot camera stays 100% stable (rotates ONLY when player explicitly drags/looks)
 
       const dist = this.tourFlight?.active ? 2.4 : (activeBounds ? 3.8 : 5.4);
       this._camTarget.set(this.player.x, this.player.y + 1.55, this.player.z);
